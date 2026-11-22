@@ -1,0 +1,6 @@
+[package]
+name = "mk-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

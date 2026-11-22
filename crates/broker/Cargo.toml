@@ -1,0 +1,6 @@
+[package]
+name = "mk-broker"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

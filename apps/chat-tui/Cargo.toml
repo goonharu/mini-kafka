@@ -1,0 +1,6 @@
+[package]
+name = "mk-chat-tui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
