@@ -10,9 +10,10 @@
 .env
 .env.*
 
-# Claude Code (personal, per member)
+# Claude Code (local only)
+CLAUDE.md
 CLAUDE.local.md
-.claude/settings.local.json
+.claude/
 
 # OS / editor
 .DS_Store
