@@ -1,0 +1,20 @@
+# Rust build output
+/target/
+
+# Local broker data (segment files) and archiver output
+/data/
+**/data/
+*.archive
+
+# Env / secrets
+.env
+.env.*
+
+# Claude Code (personal, per member)
+CLAUDE.local.md
+.claude/settings.local.json
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
