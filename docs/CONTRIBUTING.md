@@ -2,11 +2,11 @@
 
 ## Ownership (DECISIONS.md, T2)
 
-| Track | Owner | Paths |
-|---|---|---|
-| 1. Broker & Storage | Member 1: <name> | `crates/storage`, `crates/broker` |
-| 2. Coordination & Groups | Member 2: <name> | `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver` |
-| 3. Producer, Chat & Deploy | Member 3: <name> | `crates/protocol`, `crates/client` (producer module), `crates/cli`, `apps/chat-tui`, `apps/gateway`, `web/`, `deploy/` |
+| Track | Owner | Reviewer | Paths |
+|---|---|---|---|
+| 1. Broker & Storage | Aung Htin Kyaw | Hardik Vijay | `crates/storage`, `crates/broker` |
+| 2. Coordination & Groups | Hardik Vijay | Arthur Pasomthong | `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver` |
+| 3. Producer, Chat & Deploy | Arthur Pasomthong | Aung Htin Kyaw | `crates/protocol`, `crates/client` (producer module), `crates/cli`, `apps/chat-tui`, `apps/gateway`, `web/`, `deploy/` |
 
 - Work only in your own area.
 - **Shared contracts** (`crates/protocol`, the public APIs of `crates/storage` and
@@ -23,7 +23,8 @@
   `feat/<crate>-<thing>` or `fix/<crate>-<thing>`, e.g. `feat/storage-segments`.
 - Small, frequent commits. Conventional Commits with the crate as scope,
   e.g. `feat(storage): add segment index`.
-- Open a pull request into `main`; merge after one review from another member.
+- Open a pull request into `main`; merge after approval from the track's reviewer
+  (see Ownership). Never merge your own PR.
 - Never force-push to shared branches.
 
 ## Before every commit

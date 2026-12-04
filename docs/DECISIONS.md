@@ -69,11 +69,14 @@ Repo `mini-kafka`, Rust edition 2024, toolchain pinned in `rust-toolchain.toml`.
 ### T2: Work split
 Contracts first (M0, together), then three parallel tracks.
 
-| Track | Owner | Paths |
-|---|---|---|
-| 1. Broker & Storage | Member 1: <name> | `crates/storage`, `crates/broker` |
-| 2. Coordination & Groups | Member 2: <name> | `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver` |
-| 3. Producer, Chat & Deploy | Member 3: <name> | `crates/protocol`, `crates/client` (producer module), `crates/cli`, `apps/chat-tui`, `apps/gateway`, `web/`, `deploy/` |
+| Track | Owner | Reviewer | Paths |
+|---|---|---|---|
+| 1. Broker & Storage | Aung Htin Kyaw | Hardik Vijay | `crates/storage`, `crates/broker` |
+| 2. Coordination & Groups | Hardik Vijay | Arthur Pasomthong | `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver` |
+| 3. Producer, Chat & Deploy | Arthur Pasomthong | Aung Htin Kyaw | `crates/protocol`, `crates/client` (producer module), `crates/cli`, `apps/chat-tui`, `apps/gateway`, `web/`, `deploy/` |
+
+Owners and reviewers assigned 2026-12-04. Each track's reviewer approves every PR in
+that track, so at least two members understand every part of the system.
 
 | Stage | Track 1 | Track 2 | Track 3 |
 |---|---|---|---|
