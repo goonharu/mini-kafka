@@ -24,7 +24,12 @@ M1 (segment files + offset index): built early against the storage draft, in rev
   - [x] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
     (lock-free readers over a pre-allocated index buffer)
   - [x] segment roll by size (sealed segment fsynced at roll; `segment_ms` roll is M3)
-  - M1 complete on the branch; not yet reviewed or merged.
+  - M1 complete on the branch; draft PR #9 into `docs/storage` (not to merge before M0
+    and #8).
+- `LogManager` on branch `feat/storage-log-manager` (stacked on `feat/storage-segments`):
+  one per broker, `data_dir/<topic>-<partition>/`, `get`, `get_or_create`, topic-name
+  check in `validate_topic_name` (M0 question S3). Refuses an existing data dir until
+  crash recovery (M3).
 - M3 follow-ups (noted, not fixed yet):
   - Produce parses every set twice (stamper, then `message_bounds`): once the real
     `assign_offsets` is in, have the stamper return the message bounds.
