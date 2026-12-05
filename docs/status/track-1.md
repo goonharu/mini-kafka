@@ -52,4 +52,7 @@ M1 (segment files + offset index): built early against the storage draft, in rev
   real one once #4 is on main.
 
 ## Contract change requests
-- none
+- storage.md §11 (draft): `LogManager::open` takes `data_dir` as its own argument
+  (`open(data_dir, config, stamper)`), not inside `LogConfig`. Owner decision
+  2026-12-06. Update §11 (and drop `data_dir` from the §12 per-log table) when the
+  contract goes from draft to decided after M0.
