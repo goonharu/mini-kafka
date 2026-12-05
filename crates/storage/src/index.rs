@@ -311,6 +311,11 @@ impl OffsetIndex {
         }
     }
 
+    /// Flushes the `.index` file to disk (`fdatasync`; `F_FULLFSYNC` on macOS).
+    pub fn sync(&self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
     /// Records that the message at `offset` was appended at `position` and
     /// takes `len` bytes. The `Log` calls this for every message, in order.
     ///

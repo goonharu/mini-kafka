@@ -134,6 +134,11 @@ impl Segment {
         Ok(position)
     }
 
+    /// Flushes the file's data to disk (`fdatasync`; `F_FULLFSYNC` on macOS).
+    pub fn sync(&self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
     /// Shrinks the segment back to `size` bytes, undoing appends past it.
     ///
     /// `size()` is set at once; the file truncate is best effort with the

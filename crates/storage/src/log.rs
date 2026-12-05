@@ -202,12 +202,14 @@ impl Log {
     /// Appends a produced message set (§4) and returns the offsets it got.
     ///
     /// Validates and stamps offsets through the stamper, rejects any message
-    /// above `max_message_bytes`, writes the set to the active segment,
-    /// updates the index and publishes the new end. Readers see the messages
-    /// as soon as this returns (§6; no fsync, see open question 1).
+    /// above `max_message_bytes`, rolls to a new segment if the set would not
+    /// fit in the active one (§6), writes the set, updates the index and
+    /// publishes the new end. Readers see the messages as soon as this
+    /// returns (§6; no fsync of the active segment, see open question 1).
     ///
-    /// On any error nothing is published and the segment and index are
-    /// rolled back, so the log is as before.
+    /// On any error no messages are published and the segment and index are
+    /// rolled back. A roll that completed before the error stays (the new,
+    /// empty segment is already published); that changes no offsets.
     pub fn append(&self, message_set: &mut [u8]) -> Result<AppendInfo> {
         let mut guard = self.lock_writer()?;
         let w = &mut *guard;
@@ -226,6 +228,13 @@ impl Log {
         let bounds = message_bounds(message_set, base_offset, count)?;
         for &(_, len) in &bounds {
             check_message_size(len, self.config.max_message_bytes)?;
+        }
+        if needs_roll(
+            w.segment.size(),
+            message_set.len() as u64,
+            self.config.segment_bytes,
+        ) {
+            self.roll(w)?;
         }
 
         let segment_mark = w.segment.size();
@@ -295,6 +304,50 @@ impl Log {
         })
     }
 
+    /// Seals the active segment and starts a new one at `next_offset` (§6).
+    /// Called with the writer lock held.
+    ///
+    /// The sealed segment and its index are fsynced first, so crash recovery
+    /// (§9) can trust every segment but the last. If anything fails before
+    /// the swap, the old segment stays active and nothing is published.
+    /// On success the new snapshot (same high watermark, new empty active
+    /// segment, old one in the sealed map) is published at once, so readers
+    /// see the whole roll or none of it.
+    fn roll(&self, w: &mut Writer) -> Result<()> {
+        w.segment.sync()?;
+        w.index.sync()?;
+        let base_offset = w.next_offset;
+        let segment = Segment::create(&self.dir, base_offset)?;
+        let index = match OffsetIndex::create(
+            &self.dir,
+            base_offset,
+            self.config.index_interval_bytes,
+            self.config.index_capacity(),
+        ) {
+            Ok(index) => index,
+            Err(err) => {
+                // Don't leave a .log without its .index behind.
+                let _ = fs::remove_file(segment.path());
+                return Err(err.into());
+            }
+        };
+
+        let sealed_view = SegmentView {
+            base_offset: w.segment.base_offset(),
+            file: w.segment.file(),
+            end: w.segment.size(),
+            index: w.index.view(),
+        };
+        // Copy-on-write: snapshots holding the old map keep it unchanged.
+        let mut sealed = BTreeMap::clone(&w.sealed);
+        sealed.insert(sealed_view.base_offset, sealed_view);
+        w.sealed = Arc::new(sealed);
+        w.segment = segment;
+        w.index = index;
+        self.publish(w.snapshot());
+        Ok(())
+    }
+
     /// The current published snapshot.
     fn snapshot(&self) -> Arc<LogEnd> {
         // A poisoned lock still holds a complete snapshot: the only write is
@@ -340,6 +393,14 @@ fn message_bounds(set: &[u8], base_offset: i64, count: usize) -> Result<Vec<(u64
         return Err(stamper_bug("message count does not cover the whole set"));
     }
     Ok(bounds)
+}
+
+/// The size-based roll rule (§6): roll when the next set would push the
+/// active segment past `segment_bytes`. An empty segment never rolls, so a set
+/// bigger than `segment_bytes` gets a segment of its own instead of looping;
+/// a set is never split across segments.
+fn needs_roll(segment_size: u64, set_len: u64, segment_bytes: u64) -> bool {
+    segment_size > 0 && segment_size + set_len > segment_bytes
 }
 
 /// **M0 open question 5** (one shared `max_message_bytes`): the size limit
@@ -678,9 +739,26 @@ mod tests {
     /// and holds only offsets below its high watermark.
     #[test]
     fn concurrent_readers_see_consistent_snapshots() {
+        check_concurrent_reads(small_config(), true);
+    }
+
+    /// Same, with a roll every ~100 messages: reads in sealed segments stop
+    /// at the segment end, and no reader ever sees a half-done roll.
+    #[test]
+    fn concurrent_readers_see_consistent_snapshots_across_rolls() {
+        let config = LogConfig {
+            segment_bytes: 4096,
+            ..small_config()
+        };
+        check_concurrent_reads(config, false);
+    }
+
+    /// With `single_segment`, every read must reach the high watermark;
+    /// otherwise it may stop earlier, at the end of its segment.
+    fn check_concurrent_reads(config: LogConfig, single_segment: bool) {
         const MESSAGES: u32 = 2000;
         let dir = tempfile::tempdir().unwrap();
-        let log = Arc::new(new_log(dir.path(), small_config()));
+        let log = Arc::new(new_log(dir.path(), config));
         let done = Arc::new(AtomicBool::new(false));
 
         let readers: Vec<_> = (0..4)
@@ -706,7 +784,12 @@ mod tests {
                                 assert_eq!(*offset, target + i as i64);
                                 assert_eq!(value, &(*offset as u32).to_be_bytes());
                             }
-                            assert_eq!(got.last().unwrap().0, slice.high_watermark - 1);
+                            let last = got.last().unwrap().0;
+                            if single_segment {
+                                assert_eq!(last, slice.high_watermark - 1);
+                            } else {
+                                assert!(last < slice.high_watermark);
+                            }
                             checks += 1;
                         }
                     }
@@ -722,5 +805,142 @@ mod tests {
         let checks: usize = readers.into_iter().map(|r| r.join().unwrap()).sum();
         assert!(checks > 0);
         assert_eq!(log.high_watermark(), i64::from(MESSAGES));
+        let sealed = log.lock_writer().unwrap().sealed.len();
+        assert_eq!(sealed == 0, single_segment, "{sealed} sealed segments");
+    }
+
+    // ---- segment roll (step 4) ----
+
+    /// Size of one test message with a 4-byte value.
+    fn msg4() -> u64 {
+        encode_message(None, Some(&[0; 4])).len() as u64
+    }
+
+    /// Room for exactly three 4-byte-value messages per segment.
+    fn three_per_segment() -> LogConfig {
+        LogConfig {
+            segment_bytes: 3 * msg4(),
+            index_interval_bytes: 16,
+            ..Default::default()
+        }
+    }
+
+    fn append_n(log: &Log, from: u32, n: u32) {
+        for i in from..from + n {
+            log.append(&mut message_set(&[&i.to_be_bytes()])).unwrap();
+        }
+    }
+
+    fn segment_bases(log: &Log) -> Vec<i64> {
+        let w = log.lock_writer().unwrap();
+        let mut bases: Vec<i64> = w.sealed.keys().copied().collect();
+        bases.push(w.segment.base_offset());
+        bases
+    }
+
+    #[test]
+    fn needs_roll_rule() {
+        assert!(!needs_roll(0, 500, 100)); // empty segment never rolls
+        assert!(!needs_roll(60, 40, 100)); // exact fit stays
+        assert!(needs_roll(60, 41, 100));
+        assert!(needs_roll(100, 1, 100));
+    }
+
+    #[test]
+    fn rolls_when_the_next_set_would_not_fit() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        append_n(&log, 0, 7);
+        assert_eq!(segment_bases(&log), [0, 3, 6]);
+        for base in [0, 3, 6] {
+            let name = segment::file_name(base, LOG_EXTENSION);
+            assert!(dir.path().join(&name).exists(), "{name}");
+        }
+        // Full segments are exactly segment_bytes: the exact fit did not roll.
+        let full = 3 * msg4();
+        for base in [0, 3] {
+            let path = dir.path().join(segment::file_name(base, LOG_EXTENSION));
+            assert_eq!(fs::metadata(path).unwrap().len(), full);
+        }
+        assert_eq!(log.high_watermark(), 7);
+    }
+
+    #[test]
+    fn reads_stop_at_the_segment_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        append_n(&log, 0, 7);
+        let offsets = |from| -> Vec<i64> { read_all(&log, from).iter().map(|m| m.0).collect() };
+        assert_eq!(offsets(0), [0, 1, 2]);
+        assert_eq!(offsets(2), [2]);
+        assert_eq!(offsets(3), [3, 4, 5]);
+        assert_eq!(offsets(6), [6]);
+        // A consumer following "next = last + 1" walks across segments.
+        let mut next = 0;
+        let mut seen = Vec::new();
+        while next < log.high_watermark() {
+            let got = read_all(&log, next);
+            seen.extend(got.iter().map(|m| m.0));
+            next = got.last().unwrap().0 + 1;
+        }
+        assert_eq!(seen, (0..7).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn set_bigger_than_a_segment_gets_a_segment_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        let five: Vec<&[u8]> = vec![b"aaaa"; 5];
+
+        // Into the empty first segment: no roll, segment 0 grows past the limit.
+        log.append(&mut message_set(&five)).unwrap();
+        assert_eq!(segment_bases(&log), [0]);
+
+        // After it: roll; another oversized set: roll again, never split.
+        append_n(&log, 0, 1);
+        log.append(&mut message_set(&five)).unwrap();
+        append_n(&log, 0, 1);
+        assert_eq!(segment_bases(&log), [0, 5, 6, 11]);
+        let offsets: Vec<i64> = read_all(&log, 6).iter().map(|m| m.0).collect();
+        assert_eq!(offsets, [6, 7, 8, 9, 10]);
+    }
+
+    #[test]
+    fn rejected_set_does_not_roll() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        append_n(&log, 0, 3); // segment 0 is full
+        let mut bad = message_set(&[b"xxxx"]);
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        assert_eq!(log.append(&mut bad).unwrap_err().error_code(), 2);
+        assert_eq!(segment_bases(&log), [0]);
+        assert!(
+            !dir.path()
+                .join(segment::file_name(3, LOG_EXTENSION))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn many_rolls_keep_every_offset_readable_and_indexes_unfilled() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = LogConfig {
+            segment_bytes: 1024,
+            ..small_config()
+        };
+        let log = new_log(dir.path(), config.clone());
+        append_n(&log, 0, 300);
+        let sealed = Arc::clone(&log.lock_writer().unwrap().sealed);
+        assert!(sealed.len() > 5, "only {} rolls", sealed.len());
+        for seg in sealed.values() {
+            assert!(seg.end <= config.segment_bytes);
+            assert!(seg.index.len() > 0, "sealed index unused");
+            assert!(seg.index.len() < config.index_capacity());
+        }
+        for offset in 0..300 {
+            let got = read_all(&log, offset);
+            assert_eq!(got[0], (offset, (offset as u32).to_be_bytes().to_vec()));
+        }
     }
 }
