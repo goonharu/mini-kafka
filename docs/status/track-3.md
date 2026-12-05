@@ -15,7 +15,8 @@ M0 (contracts, together): in progress
 ## In progress
 - protocol contract draft (`docs/contracts/protocol.md`, branch `docs/protocol`)
 - `mk-protocol` codec, built against the draft before any D# (branch `feat/protocol-codec`):
-  primitive wire types (section 2) done
+  primitive types (§2), framing (§1) and request/response headers (§3) done;
+  message format + CRC (§4) next
 
 ## Ready for other tracks to use
 - nothing yet

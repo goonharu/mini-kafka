@@ -57,6 +57,8 @@ pub enum DecodeError {
     InvalidUtf8,
     /// A `bytes` length is negative but not `-1` (null).
     InvalidBytesLength(i32),
+    /// A request header names an `api_key` this protocol does not define.
+    UnknownApiKey(u16),
 }
 
 impl fmt::Display for DecodeError {
@@ -70,6 +72,7 @@ impl fmt::Display for DecodeError {
             }
             Self::InvalidUtf8 => write!(f, "string is not valid UTF-8"),
             Self::InvalidBytesLength(len) => write!(f, "invalid bytes length {len}"),
+            Self::UnknownApiKey(key) => write!(f, "unknown api_key {key}"),
         }
     }
 }
