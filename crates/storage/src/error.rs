@@ -34,6 +34,9 @@ pub enum StorageError {
     },
     /// The log configuration is unusable.
     InvalidConfig(String),
+    /// A topic name or partition number that cannot be a partition directory
+    /// (`<topic>-<partition>`, §2).
+    InvalidName(String),
     /// The partition directory already holds segments; reopening them needs
     /// crash recovery (§9), which arrives in milestone M3.
     RecoveryNotSupported(String),
@@ -49,6 +52,7 @@ impl StorageError {
             StorageError::CorruptMessage(_) => 2,
             StorageError::MessageTooLarge { .. } => 10,
             StorageError::InvalidConfig(_)
+            | StorageError::InvalidName(_)
             | StorageError::RecoveryNotSupported(_)
             | StorageError::Io(_) => -1,
         }
@@ -68,6 +72,7 @@ impl fmt::Display for StorageError {
                 write!(f, "message of {size} bytes exceeds max {max}")
             }
             StorageError::InvalidConfig(msg) => write!(f, "invalid log config: {msg}"),
+            StorageError::InvalidName(msg) => write!(f, "invalid name: {msg}"),
             StorageError::RecoveryNotSupported(msg) => {
                 write!(f, "existing log needs recovery (not built yet): {msg}")
             }
@@ -113,6 +118,7 @@ mod tests {
             (StorageError::CorruptMessage("bad crc".into()), 2),
             (StorageError::MessageTooLarge { size: 2, max: 1 }, 10),
             (StorageError::InvalidConfig("x".into()), -1),
+            (StorageError::InvalidName("x".into()), -1),
             (StorageError::RecoveryNotSupported("x".into()), -1),
             (StorageError::Io(io::Error::other("disk")), -1),
         ];
