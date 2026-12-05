@@ -25,6 +25,11 @@ pub enum EncodeError {
         /// The size the message would need, in bytes.
         size: usize,
     },
+    /// A frame payload would exceed [`crate::frame::MAX_FRAME_LEN`].
+    FrameTooLarge {
+        /// The payload length the frame would need, in bytes.
+        len: usize,
+    },
 }
 
 impl fmt::Display for EncodeError {
@@ -41,6 +46,9 @@ impl fmt::Display for EncodeError {
             }
             Self::MessageTooLarge { size } => {
                 write!(f, "message of {size} bytes exceeds the i32 size limit")
+            }
+            Self::FrameTooLarge { len } => {
+                write!(f, "frame payload of {len} bytes exceeds the frame limit")
             }
         }
     }
@@ -63,7 +71,8 @@ pub enum DecodeError {
     },
     /// A `string` is not valid UTF-8.
     InvalidUtf8,
-    /// A `bytes` length is negative but not `-1` (null).
+    /// A `bytes` length is below `-1`, or is `-1` (null) in a field that is
+    /// not nullable, such as a message set.
     InvalidBytesLength(i32),
     /// A request header names an `api_key` this protocol does not define.
     UnknownApiKey(u16),
