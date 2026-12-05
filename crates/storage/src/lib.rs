@@ -1,14 +1,9 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! `mk-storage`: the broker's on-disk commit log, one log per topic-partition.
+//!
+//! Built against the M0 draft `docs/contracts/storage.md` (not yet decided).
+//! Unix-only: positional file I/O comes from `std::os::unix::fs::FileExt`
+//! (Linux containers and macOS laptops, P5).
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+// Crate-internal until `Log` (M1 step 3) uses it; the public API is §11's.
+#[allow(dead_code)]
+mod segment;
