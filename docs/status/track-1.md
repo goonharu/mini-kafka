@@ -20,7 +20,7 @@ M1 (segment files + offset index): started early, against the storage draft
 - M1 on branch `feat/storage-segments` (based on `docs/storage`), built against the
   draft before M0 is decided:
   - [x] segment files: `{base_offset:020}.log` naming, create/open, append, read by position
-  - [ ] sparse offset index
+  - [x] sparse offset index: 8-byte `.index` entries every `index_interval_bytes`, lookup
   - [ ] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
   - [ ] segment roll by size
 
