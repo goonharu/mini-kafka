@@ -117,11 +117,19 @@ impl Segment {
     /// first byte was written at.
     ///
     /// Data goes to the OS page cache; nothing is fsynced here (§6 durability
-    /// policy is applied by the `Log`). If the write fails part-way, `size` is
-    /// not advanced, so the partial bytes are overwritten by the next append.
+    /// policy is applied by the `Log`).
+    ///
+    /// If the write fails part-way, `size` is not advanced and the file is
+    /// truncated back to it (best effort), so the file length keeps matching
+    /// `size` and no partial bytes linger past the end. The write's error is
+    /// returned either way; a failed truncate is ignored because the next
+    /// append overwrites those bytes anyway.
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<u64> {
         let position = self.size;
-        self.file.write_all_at(bytes, position)?;
+        if let Err(err) = self.file.write_all_at(bytes, position) {
+            let _ = self.file.set_len(position);
+            return Err(err);
+        }
         self.size += bytes.len() as u64;
         Ok(position)
     }
