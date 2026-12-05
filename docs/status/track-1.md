@@ -30,6 +30,9 @@ M1 (segment files + offset index): built early against the storage draft, in rev
     `assign_offsets` is in, have the stamper return the message bounds.
   - `find_message` does one 12-byte `pread` per message while scanning: read the whole
     scan window (index entry → target, ~`index_interval_bytes`) in one `pread`.
+  - A sealed segment keeps its full pre-allocated index buffer (`segment_bytes /
+    index_interval_bytes + 1` slots, 128 KiB by default): shrink it to the used length
+    when the segment is sealed.
 
 ## Ready for other tracks to use
 - nothing yet
