@@ -4,3 +4,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+bytes = "1"
+crc32fast = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+mk-protocol = { version = "0.1.0", path = "../protocol" }
+tokio = { version = "1", features = ["net", "sync", "time", "rt", "macros"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "sync", "time", "rt", "macros", "rt-multi-thread", "test-util"] }

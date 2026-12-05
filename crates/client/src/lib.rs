@@ -1,14 +1,10 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Mini Kafka client library.
+//!
+//! Follows the draft `docs/contracts/client.md` (no D# yet). Only the
+//! producer exists so far. The shared files that draft proposes (`conn.rs`,
+//! `metadata.rs`, `error.rs`) wait for the group's decision, so the producer
+//! keeps private versions of them inside [`producer`].
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod producer;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use producer::{Delivery, Producer, ProducerConfig, ProducerError, Record, RecordMetadata};
