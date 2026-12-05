@@ -12,6 +12,10 @@ pub mod message;
 pub mod primitive;
 
 pub use api::fetch::{FetchRequest, FetchResponse};
+pub use api::list_offsets::{ListOffsetsRequest, ListOffsetsResponse};
+pub use api::metadata::{
+    BrokerMetadata, MetadataRequest, MetadataResponse, PartitionMetadata, TopicMetadata,
+};
 pub use api::produce::{ProduceRequest, ProduceResponse};
 pub use error::{DecodeError, EncodeError};
 pub use error_code::ErrorCode;

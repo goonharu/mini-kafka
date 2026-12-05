@@ -4,6 +4,8 @@
 //! same frame; see [`crate::header`].
 
 pub mod fetch;
+pub mod list_offsets;
+pub mod metadata;
 pub mod produce;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
