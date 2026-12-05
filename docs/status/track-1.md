@@ -21,7 +21,8 @@ M1 (segment files + offset index): started early, against the storage draft
   draft before M0 is decided:
   - [x] segment files: `{base_offset:020}.log` naming, create/open, append, read by position
   - [x] sparse offset index: 8-byte `.index` entries every `index_interval_bytes`, lookup
-  - [ ] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
+  - [x] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
+    (lock-free readers over a pre-allocated index buffer)
   - [ ] segment roll by size
 
 ## Ready for other tracks to use
@@ -32,6 +33,9 @@ M1 (segment files + offset index): started early, against the storage draft
 - Group answers to storage.md open questions, in particular: durability policy (Q1),
   `mk-storage` depending on `mk-protocol` for `assign_offsets` (Q2, Track 3), and what
   happens to a partition's log when its leader moves (Q4, Track 2 / etcd keys)
+- `mk_protocol::assign_offsets` (Track 3, PR #4, not merged). Until it merges, `Log`
+  takes an `OffsetStamper` and tests use a stand-in with the same checks; swap in the
+  real one once #4 is on main.
 
 ## Contract change requests
 - none
