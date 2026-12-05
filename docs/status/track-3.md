@@ -1,5 +1,5 @@
 # Track 3: Producer, Chat & Deploy
-Owner: Arthur Pasomthong · Reviewer: Aung Htin Kyaw · Updated: 2026-12-04
+Owner: Arthur Pasomthong · Reviewer: Aung Htin Kyaw · Updated: 2026-12-05
 
 Paths: `crates/protocol`, `crates/client` (producer module), `crates/cli`, `apps/chat-tui`, `apps/gateway`, `web/`, `deploy/`
 
@@ -14,6 +14,8 @@ M0 (contracts, together): in progress
 
 ## In progress
 - protocol contract draft (`docs/contracts/protocol.md`, branch `docs/protocol`)
+- `mk-protocol` codec, built against the draft before any D# (branch `feat/protocol-codec`):
+  primitive wire types (section 2) done
 
 ## Ready for other tracks to use
 - nothing yet

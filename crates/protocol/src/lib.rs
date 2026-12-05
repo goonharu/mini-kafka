@@ -1,14 +1,9 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Mini Kafka wire protocol.
+//!
+//! Implements the contract in `docs/contracts/protocol.md`. That contract is
+//! still a draft: no D# in `docs/DECISIONS.md` covers it yet.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod error;
+pub mod primitive;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use error::{DecodeError, EncodeError};
