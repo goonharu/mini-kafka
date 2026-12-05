@@ -23,6 +23,11 @@ M1 (segment files + offset index): started early, against the storage draft
   - [x] sparse offset index: 8-byte `.index` entries every `index_interval_bytes`, lookup
   - [x] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
     (lock-free readers over a pre-allocated index buffer)
+- M3 follow-ups (noted, not fixed yet):
+  - Produce parses every set twice (stamper, then `message_bounds`): once the real
+    `assign_offsets` is in, have the stamper return the message bounds.
+  - `find_message` does one 12-byte `pread` per message while scanning: read the whole
+    scan window (index entry → target, ~`index_interval_bytes`) in one `pread`.
   - [ ] segment roll by size
 
 ## Ready for other tracks to use
