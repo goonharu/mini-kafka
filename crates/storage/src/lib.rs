@@ -3,9 +3,33 @@
 //! Built against the M0 draft `docs/contracts/storage.md` (not yet decided).
 //! Unix-only: positional file I/O comes from `std::os::unix::fs::FileExt`
 //! (Linux containers and macOS laptops, P5).
+//!
+//! Public API so far (§11): [`Log`] with [`Log::append`] and [`Log::read`],
+//! [`ReadSlice`], [`AppendInfo`], [`LogConfig`] and [`StorageError`].
+//! `LogManager`, retention, recovery and the new-data notifier come later.
 
-// Crate-internal until `Log` (M1 step 3) uses them; the public API is §11's.
-#[allow(dead_code)]
+mod config;
+mod error;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "open(), path() and inspection helpers are for crash recovery and retention (M3); only tests call them now"
+    )
+)]
 mod index;
-#[allow(dead_code)]
+mod log;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "open(), path() and read_at() are for crash recovery and retention (M3); only tests call them now"
+    )
+)]
 mod segment;
+mod stamp;
+
+pub use config::LogConfig;
+pub use error::{Result, StampError, StorageError};
+pub use log::{AppendInfo, Log, ReadSlice};
+pub use stamp::OffsetStamper;
