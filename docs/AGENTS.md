@@ -60,6 +60,8 @@ your private config. If it is still unclear, stop and ask your member.
 
 - **Only your track's paths** (ownership table in `docs/CONTRIBUTING.md`).
 - **Your own track's status file** `docs/status/track-<N>.md`.
+- **Your track's contract draft** in `docs/contracts/` (e.g. `storage.md`), during M0 or
+  when the group has agreed a contract change (section 5).
 - **Shared contracts need a group decision first:** `crates/protocol`, the public APIs of
   `mk-storage` and `mk-client`, the etcd key layout, and the shared files in
   `crates/client` (`lib.rs`, `conn.rs`, `metadata.rs`, `error.rs`). Change them only when
