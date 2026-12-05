@@ -131,7 +131,8 @@ open segment file handle, a start position and a length. It does not copy data.
   starts in the next segment (Kafka does the same).
 - The cut at `max_bytes` can fall inside a message: the **partial tail** goes out as-is,
   per protocol §6. Only bytes below `high_watermark` are ever returned, so a reader never
-  sees a half-appended set.
+  sees a half-appended set. The read takes `high_watermark` and the active segment's
+  visible end position from **one snapshot** (§10), never as two separate loads.
 - `offset == high_watermark` → empty slice (the broker then long-polls).
   `offset < log_start_offset` or `> high_watermark` → `OffsetOutOfRange` (error 1).
 - **Protocol open question 6, proposed (b), "at least one whole message" (KIP-74):** if
@@ -140,6 +141,12 @@ open segment file handle, a start position and a length. It does not copy data.
   The response may then exceed `max_bytes`, but never `max_message_bytes` + headers.
   *Alt (a):* return the cut; the client sees zero whole messages and retries bigger.
 - Before sendfile (M2), `ReadSlice::read_bytes()` copies the range into `Bytes` with `pread`.
+- **sendfile is not portable.** Phase 2 (P5) runs on macOS laptops, where `sendfile` has
+  a different signature from Linux (macOS: `sendfile(file_fd, socket_fd, offset, &len,
+  hdtr, flags)`, length in/out; Linux: `sendfile(out_fd, in_fd, &offset, count)`). The
+  broker (M3) needs both under `cfg(target_os)` (e.g. via `nix`) or a `pread` + write copy
+  fallback, and Fetch must be tested on macOS as well as in the Linux containers.
+  `ReadSlice` stays the same on both.
 
 ## 8. Retention
 
@@ -177,9 +184,20 @@ At startup `LogManager::open` scans `data_dir`; for each partition:
 
 - **One writer at a time per partition:** `append`, roll and retention take the
   partition's `Mutex`. Different partitions never block each other.
-- Readers do not take the writer lock for data: they read `high_watermark` (an atomic)
-  and the segment map (behind an `RwLock`, held only to clone an `Arc<Segment>`), then
-  `pread` / `sendfile` without any lock.
+- **Published end snapshot:** `high_watermark`, the active segment and that segment's
+  visible end position are published **together** as one immutable
+  `Arc<LogEnd { high_watermark, active: Arc<Segment>, end_position }>`. The writer builds
+  a new `LogEnd` after each write or roll and swaps it in **under the writer lock**
+  (`RwLock<Arc<LogEnd>>` or `arc-swap`). A reader loads the `Arc` once, so it never sees
+  a new `high_watermark` with an old end position, or the reverse, and never sees a
+  half-finished roll.
+  *Alt:* two atomics, with the writer storing `end_position` before `high_watermark`
+  (`Release`) and readers loading `high_watermark` first (`Acquire`). This avoids an `Arc`
+  per append, but a reader can still load a newer position than its `high_watermark`,
+  and a roll changes three values at once, so the snapshot is simpler to reason about.
+- Readers do not take the writer lock for data: they load the snapshot and the segment
+  map (behind an `RwLock`, held only to clone an `Arc<Segment>`), then `pread` /
+  `sendfile` without any lock.
 - **New-data notifier:** `subscribe()` returns a `tokio::sync::watch::Receiver<i64>` that
   changes on every `high_watermark` advance. The broker's long-poll Fetch awaits it
   instead of polling. (`tokio::sync` works without a runtime, so storage stays testable.)
