@@ -4,6 +4,8 @@
 //! Unix-only: positional file I/O comes from `std::os::unix::fs::FileExt`
 //! (Linux containers and macOS laptops, P5).
 
-// Crate-internal until `Log` (M1 step 3) uses it; the public API is §11's.
+// Crate-internal until `Log` (M1 step 3) uses them; the public API is §11's.
+#[allow(dead_code)]
+mod index;
 #[allow(dead_code)]
 mod segment;
