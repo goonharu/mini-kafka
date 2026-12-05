@@ -8,6 +8,7 @@ as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
 M0 (contracts, together): in progress
+M1 (segment files + offset index): started early, against the storage draft
 
 ## Done on main
 - nothing yet (scaffold only)
@@ -16,6 +17,12 @@ M0 (contracts, together): in progress
 - Storage contract draft `docs/contracts/storage.md` on branch `docs/storage`: answers
   protocol.md open questions 1 (logical offsets), 2 (stored format = wire format) and,
   from the storage side, 6 (at least one whole message). Not yet reviewed by the group.
+- M1 on branch `feat/storage-segments` (based on `docs/storage`), built against the
+  draft before M0 is decided:
+  - [x] segment files: `{base_offset:020}.log` naming, create/open, append, read by position
+  - [ ] sparse offset index
+  - [ ] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
+  - [ ] segment roll by size
 
 ## Ready for other tracks to use
 - nothing yet
