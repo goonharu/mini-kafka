@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::header::ApiKey;
+
 /// A value cannot be written because it does not fit its wire encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodeError {
@@ -76,6 +78,19 @@ pub enum DecodeError {
     InvalidBytesLength(i32),
     /// A request header names an `api_key` this protocol does not define.
     UnknownApiKey(u16),
+    /// A request header names a version of its API this protocol does not
+    /// define (every API is v0 for now).
+    UnsupportedVersion {
+        /// The API the request calls.
+        api_key: ApiKey,
+        /// The version it asked for.
+        version: u16,
+    },
+    /// Bytes are left in a frame after its body was read.
+    TrailingBytes {
+        /// How many bytes were left.
+        len: usize,
+    },
     /// A message's `size` is below the 22-byte minimum, or does not match
     /// the fields inside it.
     InvalidMessageSize(i32),
@@ -124,6 +139,10 @@ impl fmt::Display for DecodeError {
             Self::InvalidUtf8 => write!(f, "string is not valid UTF-8"),
             Self::InvalidBytesLength(len) => write!(f, "invalid bytes length {len}"),
             Self::UnknownApiKey(key) => write!(f, "unknown api_key {key}"),
+            Self::UnsupportedVersion { api_key, version } => {
+                write!(f, "unsupported version {version} of {api_key:?}")
+            }
+            Self::TrailingBytes { len } => write!(f, "{len} unread bytes after the body"),
             Self::InvalidMessageSize(size) => write!(f, "invalid message size {size}"),
             Self::CrcMismatch { stored, computed } => write!(
                 f,
