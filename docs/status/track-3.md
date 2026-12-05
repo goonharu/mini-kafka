@@ -20,6 +20,13 @@ M0 (contracts, together): in progress
   Where code needed an answer to an open question it takes the draft's proposal:
   Q8 unknown versions close the connection; Q9 missing topics are left out of Metadata.
   Waiting on the group's D#s before it can merge.
+- client contract draft, producer half (`docs/contracts/client.md`, branch `docs/client`);
+  consumer and group sections are for Track 2 to add.
+- producer in `crates/client/src/producer/` (branch `feat/client-producer`, not on main),
+  built against that draft: batching, key-hash partitioning, at-least-once retries,
+  tested end to end against a fake broker. Its connection, metadata and error types are
+  private copies until the shared `conn.rs` / `metadata.rs` / `error.rs` are decided;
+  `lib.rs` only declares the module.
 
 ## Ready for other tracks to use
 - nothing yet
