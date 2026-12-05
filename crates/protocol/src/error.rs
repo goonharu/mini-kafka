@@ -20,6 +20,11 @@ pub enum EncodeError {
         /// Number of elements.
         len: usize,
     },
+    /// A message's `size` field (`crc32` .. `value`) would exceed `i32::MAX`.
+    MessageTooLarge {
+        /// The size the message would need, in bytes.
+        size: usize,
+    },
 }
 
 impl fmt::Display for EncodeError {
@@ -33,6 +38,9 @@ impl fmt::Display for EncodeError {
             }
             Self::ArrayTooLong { len } => {
                 write!(f, "array of {len} elements exceeds the u32 count limit")
+            }
+            Self::MessageTooLarge { size } => {
+                write!(f, "message of {size} bytes exceeds the i32 size limit")
             }
         }
     }
@@ -59,6 +67,34 @@ pub enum DecodeError {
     InvalidBytesLength(i32),
     /// A request header names an `api_key` this protocol does not define.
     UnknownApiKey(u16),
+    /// A message's `size` is below the 22-byte minimum, or does not match
+    /// the fields inside it.
+    InvalidMessageSize(i32),
+    /// A message's stored CRC does not match its contents.
+    CrcMismatch {
+        /// CRC read from the `crc32` field.
+        stored: u32,
+        /// CRC computed over `magic` .. `value`.
+        computed: u32,
+    },
+    /// A message's `magic` byte names a format this protocol does not know.
+    UnsupportedMagic(u8),
+    /// A message's `attributes` byte is not 0 (no attribute is defined yet).
+    UnsupportedAttributes(u8),
+}
+
+impl DecodeError {
+    /// Whether this error means a message itself is bad, which a broker
+    /// answers with error code 2, CORRUPT_MESSAGE (contract section 9).
+    pub fn is_corrupt_message(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidMessageSize(_)
+                | Self::CrcMismatch { .. }
+                | Self::UnsupportedMagic(_)
+                | Self::UnsupportedAttributes(_)
+        )
+    }
 }
 
 impl fmt::Display for DecodeError {
@@ -73,6 +109,15 @@ impl fmt::Display for DecodeError {
             Self::InvalidUtf8 => write!(f, "string is not valid UTF-8"),
             Self::InvalidBytesLength(len) => write!(f, "invalid bytes length {len}"),
             Self::UnknownApiKey(key) => write!(f, "unknown api_key {key}"),
+            Self::InvalidMessageSize(size) => write!(f, "invalid message size {size}"),
+            Self::CrcMismatch { stored, computed } => write!(
+                f,
+                "message CRC mismatch: stored {stored:#010x}, computed {computed:#010x}"
+            ),
+            Self::UnsupportedMagic(magic) => write!(f, "unsupported message magic {magic}"),
+            Self::UnsupportedAttributes(attrs) => {
+                write!(f, "unsupported message attributes {attrs:#04x}")
+            }
         }
     }
 }
@@ -97,5 +142,19 @@ mod tests {
         }
         .to_string();
         assert!(msg.contains('4') && msg.contains('1'));
+    }
+
+    #[test]
+    fn only_message_errors_are_corrupt_message() {
+        assert!(DecodeError::UnsupportedMagic(1).is_corrupt_message());
+        assert!(
+            DecodeError::CrcMismatch {
+                stored: 1,
+                computed: 2
+            }
+            .is_corrupt_message()
+        );
+        assert!(!DecodeError::InvalidUtf8.is_corrupt_message());
+        assert!(!DecodeError::UnknownApiKey(9).is_corrupt_message());
     }
 }

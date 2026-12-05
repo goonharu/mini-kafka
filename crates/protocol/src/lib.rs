@@ -6,8 +6,10 @@
 pub mod error;
 pub mod frame;
 pub mod header;
+pub mod message;
 pub mod primitive;
 
 pub use error::{DecodeError, EncodeError};
 pub use frame::{MAX_FRAME_LEN, frame_codec};
 pub use header::{ApiKey, RequestHeader, ResponseHeader};
+pub use message::{Message, decode_message_set, encode_message_set};
