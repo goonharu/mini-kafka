@@ -81,6 +81,11 @@ pub enum DecodeError {
     UnsupportedMagic(u8),
     /// A message's `attributes` byte is not 0 (no attribute is defined yet).
     UnsupportedAttributes(u8),
+    /// A produced message set ends in a partial message.
+    PartialMessage {
+        /// Bytes left over after the last whole message.
+        len: usize,
+    },
 }
 
 impl DecodeError {
@@ -93,6 +98,7 @@ impl DecodeError {
                 | Self::CrcMismatch { .. }
                 | Self::UnsupportedMagic(_)
                 | Self::UnsupportedAttributes(_)
+                | Self::PartialMessage { .. }
         )
     }
 }
@@ -117,6 +123,9 @@ impl fmt::Display for DecodeError {
             Self::UnsupportedMagic(magic) => write!(f, "unsupported message magic {magic}"),
             Self::UnsupportedAttributes(attrs) => {
                 write!(f, "unsupported message attributes {attrs:#04x}")
+            }
+            Self::PartialMessage { len } => {
+                write!(f, "message set ends in a partial message of {len} bytes")
             }
         }
     }

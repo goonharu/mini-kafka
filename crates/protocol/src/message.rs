@@ -16,11 +16,13 @@
 //! recomputing the checksum. A message set is messages back to back, with no
 //! header or count; its length comes from the enclosing `bytes` field.
 
+use std::ops::Range;
+
 use bytes::{Buf, BufMut, Bytes};
 use crc32fast::Hasher;
 
 use crate::error::{DecodeError, EncodeError};
-use crate::primitive::{get_bytes, get_i32, get_i64, get_u8, get_u32};
+use crate::primitive::{get_i32, get_i64, get_u8, get_u32};
 
 /// The only message format version defined so far.
 pub const MAGIC: u8 = 0;
@@ -110,10 +112,7 @@ impl Message {
     pub fn decode(buf: &mut impl Buf) -> Result<Self, DecodeError> {
         let offset = get_i64(buf)?;
         let size = get_i32(buf)?;
-        let len = usize::try_from(size)
-            .ok()
-            .filter(|&n| n >= MIN_MESSAGE_SIZE)
-            .ok_or(DecodeError::InvalidMessageSize(size))?;
+        let len = check_size(size)?;
         let remaining = buf.remaining();
         if remaining < len {
             return Err(DecodeError::UnexpectedEof {
@@ -121,40 +120,89 @@ impl Message {
                 remaining,
             });
         }
-        let mut body = buf.copy_to_bytes(len);
-
-        let stored = get_u32(&mut body)?;
-        // Check magic before the CRC: a future magic may cover other fields.
-        let magic = get_u8(&mut body.clone())?;
-        if magic != MAGIC {
-            return Err(DecodeError::UnsupportedMagic(magic));
-        }
-        let computed = crc32fast::hash(&body);
-        if stored != computed {
-            return Err(DecodeError::CrcMismatch { stored, computed });
-        }
-
-        body.advance(1); // magic, checked above
-        let attributes = get_u8(&mut body)?;
-        if attributes != 0 {
-            return Err(DecodeError::UnsupportedAttributes(attributes));
-        }
-        let timestamp = get_i64(&mut body)?;
-        // Key and value lengths that disagree with `size` mean a bad message,
-        // not a short buffer: the buffer held all `size` bytes.
-        let bad_size = |_| DecodeError::InvalidMessageSize(size);
-        let key = get_bytes(&mut body).map_err(bad_size)?;
-        let value = get_bytes(&mut body).map_err(bad_size)?;
-        if body.has_remaining() {
-            return Err(DecodeError::InvalidMessageSize(size));
-        }
+        let body = buf.copy_to_bytes(len);
+        let layout = check_body(&body, size)?;
         Ok(Self {
             offset,
-            timestamp,
-            key,
-            value,
+            timestamp: layout.timestamp,
+            key: layout.key.map(|range| body.slice(range)),
+            value: layout.value.map(|range| body.slice(range)),
         })
     }
+}
+
+/// Turns a `size` field into a length, rejecting values below the minimum.
+fn check_size(size: i32) -> Result<usize, DecodeError> {
+    usize::try_from(size)
+        .ok()
+        .filter(|&n| n >= MIN_MESSAGE_SIZE)
+        .ok_or(DecodeError::InvalidMessageSize(size))
+}
+
+/// Where the fields of a checked message body are.
+struct BodyLayout {
+    timestamp: i64,
+    key: Option<Range<usize>>,
+    value: Option<Range<usize>>,
+}
+
+/// Checks a message's `size`-counted part (`crc32` .. `value`) and finds its
+/// fields, without copying anything.
+///
+/// `body` must be exactly `size` bytes. This is the one place that decides
+/// whether a message is valid: decoding and offset assignment both use it.
+fn check_body(body: &[u8], size: i32) -> Result<BodyLayout, DecodeError> {
+    let mut rest = body;
+    let stored = get_u32(&mut rest)?;
+    // Check magic before the CRC: a future magic may cover other fields.
+    let magic = get_u8(&mut &rest[..])?;
+    if magic != MAGIC {
+        return Err(DecodeError::UnsupportedMagic(magic));
+    }
+    let computed = crc32fast::hash(rest);
+    if stored != computed {
+        return Err(DecodeError::CrcMismatch { stored, computed });
+    }
+    rest.advance(1); // magic, checked above
+    let attributes = get_u8(&mut rest)?;
+    if attributes != 0 {
+        return Err(DecodeError::UnsupportedAttributes(attributes));
+    }
+    let timestamp = get_i64(&mut rest)?;
+    let key = take_bytes_field(body, &mut rest, size)?;
+    let value = take_bytes_field(body, &mut rest, size)?;
+    if !rest.is_empty() {
+        return Err(DecodeError::InvalidMessageSize(size));
+    }
+    Ok(BodyLayout {
+        timestamp,
+        key,
+        value,
+    })
+}
+
+/// Reads a `bytes` field's length from `rest` and skips its data, returning
+/// the data's range within `body` (`None` for null).
+///
+/// A length that disagrees with `size` means a bad message, not a short
+/// buffer: the buffer held all `size` bytes.
+fn take_bytes_field(
+    body: &[u8],
+    rest: &mut &[u8],
+    size: i32,
+) -> Result<Option<Range<usize>>, DecodeError> {
+    let bad_size = DecodeError::InvalidMessageSize(size);
+    let len = get_i32(rest).map_err(|_| bad_size.clone())?;
+    if len == -1 {
+        return Ok(None);
+    }
+    let len = usize::try_from(len).map_err(|_| bad_size.clone())?;
+    if rest.len() < len {
+        return Err(bad_size);
+    }
+    let start = body.len() - rest.len();
+    rest.advance(len);
+    Ok(Some(start..start + len))
 }
 
 /// Writes messages back to back as a message set.
@@ -178,17 +226,60 @@ pub fn encode_message_set(buf: &mut impl BufMut, messages: &[Message]) -> Result
 pub fn decode_message_set(mut set: Bytes) -> Result<Vec<Message>, DecodeError> {
     let mut messages = Vec::new();
     while set.len() >= LOG_OVERHEAD {
-        let size = i32::from_be_bytes([set[8], set[9], set[10], set[11]]);
-        let len = usize::try_from(size)
-            .ok()
-            .filter(|&n| n >= MIN_MESSAGE_SIZE)
-            .ok_or(DecodeError::InvalidMessageSize(size))?;
+        let len = check_size(peek_size(&set))?;
         if set.len() < LOG_OVERHEAD + len {
             break; // partial tail
         }
         messages.push(Message::decode(&mut set)?);
     }
     Ok(messages)
+}
+
+/// Reads the `size` field of the message at the start of `at`, which must
+/// hold at least [`LOG_OVERHEAD`] bytes.
+fn peek_size(at: &[u8]) -> i32 {
+    i32::from_be_bytes([at[8], at[9], at[10], at[11]])
+}
+
+/// Checks every message in a produced message set, then writes consecutive
+/// offsets into their `offset` fields, starting at `base_offset`.
+///
+/// This is the broker's produce path (contract section 4): it works on the
+/// raw bytes, so the set can be appended to the log as-is afterwards, with no
+/// decoding into [`Message`]s and no re-encoding. `offset` is outside the CRC,
+/// so no checksum changes. Whatever offsets the producer sent are ignored.
+///
+/// Returns the number of messages; the partition's next offset is
+/// `base_offset + count`. An empty set returns 0.
+///
+/// All messages are checked before any offset is written, so on error `set`
+/// is unchanged. A producer has no reason to send a partial message, so a
+/// set that ends in one fails with [`DecodeError::PartialMessage`]. Every
+/// error this returns is a corrupt message (see
+/// [`DecodeError::is_corrupt_message`]).
+pub fn assign_offsets(set: &mut [u8], base_offset: i64) -> Result<usize, DecodeError> {
+    let mut starts = Vec::new();
+    let mut pos = 0;
+    while pos < set.len() {
+        let rest = &set[pos..];
+        if rest.len() < LOG_OVERHEAD {
+            return Err(DecodeError::PartialMessage { len: rest.len() });
+        }
+        let size = peek_size(rest);
+        let len = check_size(size)?;
+        let Some(body) = rest.get(LOG_OVERHEAD..LOG_OVERHEAD + len) else {
+            return Err(DecodeError::PartialMessage { len: rest.len() });
+        };
+        check_body(body, size)?;
+        starts.push(pos);
+        pos += LOG_OVERHEAD + len;
+    }
+    // Offsets are i64 and grow by one per message: overflow would take
+    // centuries at any realistic rate, so plain addition is fine.
+    for (offset, &start) in (base_offset..).zip(&starts) {
+        set[start..start + 8].copy_from_slice(&offset.to_be_bytes());
+    }
+    Ok(starts.len())
 }
 
 #[cfg(test)]
@@ -416,6 +507,85 @@ mod tests {
         assert_eq!(
             decode_message_set(Bytes::from(buf)),
             Err(DecodeError::InvalidMessageSize(-5))
+        );
+    }
+
+    /// A set as a producer sends it: every offset 0.
+    fn produced_set() -> Vec<u8> {
+        let mut buf = Vec::new();
+        encode_message_set(
+            &mut buf,
+            &[
+                msg(0, None, Some(b"one")),
+                msg(0, Some(b"k"), Some(b"two")),
+                msg(0, None, None),
+            ],
+        )
+        .unwrap();
+        buf
+    }
+
+    #[test]
+    fn assign_offsets_numbers_messages_and_keeps_crcs_valid() {
+        let mut set = produced_set();
+        assert_eq!(assign_offsets(&mut set, 100), Ok(3));
+        let got = decode_message_set(Bytes::from(set)).unwrap();
+        let offsets: Vec<i64> = got.iter().map(|m| m.offset).collect();
+        assert_eq!(offsets, [100, 101, 102]);
+        assert_eq!(got[1].key.as_deref(), Some(&b"k"[..]));
+    }
+
+    #[test]
+    fn assign_offsets_overwrites_whatever_the_producer_sent() {
+        let mut set = Vec::new();
+        encode_message_set(&mut set, &[msg(77, None, Some(b"x"))]).unwrap();
+        assign_offsets(&mut set, 5).unwrap();
+        assert_eq!(&set[0..8], &5i64.to_be_bytes());
+    }
+
+    #[test]
+    fn assign_offsets_on_empty_set_is_zero() {
+        assert_eq!(assign_offsets(&mut [], 9), Ok(0));
+    }
+
+    #[test]
+    fn assign_offsets_rejects_corrupt_message_and_leaves_set_unchanged() {
+        let mut set = produced_set();
+        // Last byte of the second message's value ("two"): covered by its CRC.
+        let first_len = msg(0, None, Some(b"one")).encoded_len();
+        let second_len = msg(0, Some(b"k"), Some(b"two")).encoded_len();
+        set[first_len + second_len - 1] ^= 0xFF;
+        let before = set.clone();
+        let err = assign_offsets(&mut set, 100).unwrap_err();
+        assert!(err.is_corrupt_message(), "{err:?}");
+        assert_eq!(set, before);
+    }
+
+    #[test]
+    fn assign_offsets_rejects_any_partial_tail() {
+        let full = produced_set();
+        let first_end = msg(0, None, Some(b"one")).encoded_len();
+        let second_end = first_end + msg(0, Some(b"k"), Some(b"two")).encoded_len();
+        for cut in (1..full.len()).filter(|&c| c != first_end && c != second_end) {
+            let mut set = full[..cut].to_vec();
+            let err = assign_offsets(&mut set, 0).unwrap_err();
+            assert!(
+                matches!(err, DecodeError::PartialMessage { .. }),
+                "cut at {cut}: {err:?}"
+            );
+            assert!(err.is_corrupt_message());
+        }
+        let mut whole_two = full[..second_end].to_vec();
+        assert_eq!(assign_offsets(&mut whole_two, 0), Ok(2));
+    }
+
+    #[test]
+    fn assign_offsets_rejects_bad_size() {
+        let mut set = produced_set();
+        set[8..12].copy_from_slice(&3i32.to_be_bytes());
+        assert_eq!(
+            assign_offsets(&mut set, 0),
+            Err(DecodeError::InvalidMessageSize(3))
         );
     }
 }
