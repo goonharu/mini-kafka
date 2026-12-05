@@ -1,0 +1,292 @@
+//! End-to-end tests: the real `mk` binary against a fake single broker.
+//!
+//! The fake broker speaks the wire protocol through `mk-protocol` and keeps
+//! an in-memory log. (A copy of the one in `crates/client/tests`; sharing it
+//! would need a test-support crate, which is a workspace layout decision.)
+
+use std::collections::HashMap;
+use std::process::{Output, Stdio};
+use std::sync::{Arc, Mutex};
+
+use bytes::BytesMut;
+use futures_util::{SinkExt, StreamExt};
+use mk_protocol::{
+    BrokerMetadata, ErrorCode, ListOffsetsRequest, ListOffsetsResponse, Message, MetadataResponse,
+    PartitionMetadata, ProduceResponse, Request, Response, TopicMetadata, assign_offsets,
+    decode_message_set, frame_codec,
+};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::Command;
+use tokio_util::codec::Framed;
+
+const TOPIC: &str = "chat";
+
+type Log = Arc<Mutex<HashMap<i32, Vec<Message>>>>;
+
+struct FakeBroker {
+    addr: String,
+    log: Log,
+}
+
+impl FakeBroker {
+    async fn start(partitions: i32) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let log = Log::default();
+        let shared = Arc::clone(&log);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve(stream, addr.port(), partitions, Arc::clone(&shared)));
+            }
+        });
+        Self {
+            addr: addr.to_string(),
+            log,
+        }
+    }
+
+    fn values(&self, partition: i32) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .get(&partition)
+            .map(|log| {
+                log.iter()
+                    .map(|m| String::from_utf8(m.value.clone().unwrap().to_vec()).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn keys(&self, partition: i32) -> Vec<String> {
+        self.log.lock().unwrap()[&partition]
+            .iter()
+            .map(|m| String::from_utf8(m.key.clone().unwrap().to_vec()).unwrap())
+            .collect()
+    }
+}
+
+async fn serve(stream: TcpStream, port: u16, partitions: i32, log: Log) {
+    let mut framed = Framed::new(stream, frame_codec());
+    while let Some(Ok(frame)) = framed.next().await {
+        let (header, request) = Request::decode(frame).unwrap();
+        let response = handle(request, port, partitions, &log);
+        let mut out = BytesMut::new();
+        response.encode(header.correlation_id, &mut out).unwrap();
+        if framed.send(out.freeze()).await.is_err() {
+            return;
+        }
+    }
+}
+
+fn handle(request: Request, port: u16, partitions: i32, log: &Log) -> Response {
+    let mut log = log.lock().unwrap();
+    let known = |topic: &str, p: i32| topic == TOPIC && (0..partitions).contains(&p);
+    match request {
+        Request::Metadata(req) => {
+            let wanted = req.topics.is_empty() || req.topics.iter().any(|t| t == TOPIC);
+            MetadataResponse {
+                brokers: vec![BrokerMetadata {
+                    id: 1,
+                    host: "127.0.0.1".to_owned(),
+                    port,
+                }],
+                topics: if wanted {
+                    vec![TopicMetadata {
+                        name: TOPIC.to_owned(),
+                        partitions: (0..partitions)
+                            .map(|id| PartitionMetadata { id, leader: 1 })
+                            .collect(),
+                    }]
+                } else {
+                    vec![]
+                },
+            }
+            .into()
+        }
+        Request::Produce(mut req) => {
+            if !known(&req.topic, req.partition) {
+                return ProduceResponse::failed(ErrorCode::UnknownTopicOrPartition).into();
+            }
+            let partition_log = log.entry(req.partition).or_default();
+            let base_offset = i64::try_from(partition_log.len()).unwrap();
+            assign_offsets(&mut req.message_set, base_offset).unwrap();
+            partition_log.extend(decode_message_set(req.message_set.freeze()).unwrap());
+            ProduceResponse {
+                error: ErrorCode::None,
+                base_offset,
+            }
+            .into()
+        }
+        Request::ListOffsets(req) => {
+            if !known(&req.topic, req.partition) {
+                return ListOffsetsResponse::failed(ErrorCode::UnknownTopicOrPartition).into();
+            }
+            let len = log.get(&req.partition).map_or(0, Vec::len);
+            let offset = match req.time {
+                ListOffsetsRequest::EARLIEST => 0,
+                ListOffsetsRequest::LATEST => i64::try_from(len).unwrap(),
+                _ => return ListOffsetsResponse::failed(ErrorCode::Unknown).into(),
+            };
+            ListOffsetsResponse {
+                error: ErrorCode::None,
+                offset,
+            }
+            .into()
+        }
+        other => panic!("fake broker got an unexpected request: {other:?}"),
+    }
+}
+
+/// Runs `mk` with `args`, feeding `stdin`. `MK_BOOTSTRAP` is cleared unless
+/// `bootstrap_env` sets it.
+async fn mk(args: &[&str], stdin: &str, bootstrap_env: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mk"));
+    command
+        .args(args)
+        .env_remove("MK_BOOTSTRAP")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(addr) = bootstrap_env {
+        command.env("MK_BOOTSTRAP", addr);
+    }
+    let mut child = command.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(stdin.as_bytes()).await.unwrap();
+    drop(input); // EOF
+    child.wait_with_output().await.unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn produce_sends_every_line_and_reports() {
+    let broker = FakeBroker::start(1).await;
+    let out = mk(
+        &["-b", &broker.addr, "produce", TOPIC],
+        "one\ntwo\nthree\n",
+        None,
+    )
+    .await;
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    assert_eq!(text(&out.stderr), "produced 3 records to chat\n");
+    assert_eq!(text(&out.stdout), "");
+    assert_eq!(broker.values(0), ["one", "two", "three"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn produce_with_key_separator_reports_bad_lines_and_fails() {
+    let broker = FakeBroker::start(1).await;
+    let out = mk(
+        &[
+            "-b",
+            &broker.addr,
+            "produce",
+            TOPIC,
+            "--key-separator",
+            ":",
+            "-v",
+        ],
+        "room-1:hello\nno separator here\nroom-2:bye\n",
+        None,
+    )
+    .await;
+    assert!(!out.status.success());
+    assert_eq!(
+        text(&out.stdout),
+        "line 1: partition 0 offset 0\nline 3: partition 0 offset 1\n"
+    );
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("line 2: no key separator \":\" in line"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.ends_with("produced 2 records to chat, 1 failed\n"),
+        "{stderr}"
+    );
+    assert_eq!(broker.values(0), ["hello", "bye"]);
+    assert_eq!(broker.keys(0), ["room-1", "room-2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn produce_to_a_missing_topic_fails_each_line() {
+    let broker = FakeBroker::start(1).await;
+    let out = mk(&["-b", &broker.addr, "produce", "nope"], "x\n", None).await;
+    assert!(!out.status.success());
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("line 1: unknown topic \"nope\""),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("produced 0 records to nope, 1 failed"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsets_show_what_was_produced() {
+    let broker = FakeBroker::start(2).await;
+    let produced = mk(&["-b", &broker.addr, "produce", TOPIC], "a\nb\nc\n", None).await;
+    assert!(produced.status.success());
+    // Keyless records go round-robin: partition 0 gets a and c, 1 gets b.
+    let out = mk(&["-b", &broker.addr, "offsets", TOPIC], "", None).await;
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "TOPIC  PARTITION  EARLIEST  LATEST  MESSAGES\n\
+         chat   0          0         2       2\n\
+         chat   1          0         1       1\n"
+    );
+
+    let one = mk(&["-b", &broker.addr, "offsets", TOPIC, "-p", "1"], "", None).await;
+    assert!(text(&one.stdout).contains("chat   1"));
+    assert!(!text(&one.stdout).contains("chat   0"));
+
+    let missing = mk(&["-b", &broker.addr, "offsets", TOPIC, "-p", "7"], "", None).await;
+    assert!(!missing.status.success());
+    assert!(text(&missing.stderr).contains("has no partition 7"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn topics_lists_brokers_and_partitions() {
+    let broker = FakeBroker::start(2).await;
+    let out = mk(&["topics"], "", Some(&broker.addr)).await;
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains(&format!("1       {}", broker.addr)),
+        "{stdout}"
+    );
+    assert!(stdout.contains("chat   0          1"), "{stdout}");
+    assert!(stdout.contains("chat   1          1"), "{stdout}");
+
+    let missing = mk(&["-b", &broker.addr, "topics", "nope"], "", None).await;
+    assert!(!missing.status.success());
+    assert_eq!(text(&missing.stderr), "topic \"nope\" does not exist\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreachable_bootstrap_is_a_clear_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let out = mk(&["-b", &addr, "topics"], "", None).await;
+    assert!(!out.status.success());
+    assert_eq!(text(&out.stderr), "mk: no bootstrap broker answered\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn help_lists_the_commands() {
+    let out = mk(&["--help"], "", None).await;
+    assert!(out.status.success());
+    let stdout = text(&out.stdout);
+    for command in ["produce", "topics", "offsets"] {
+        assert!(stdout.contains(command), "{stdout}");
+    }
+}
