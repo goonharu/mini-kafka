@@ -181,6 +181,9 @@ Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2
 - Value = **next offset to read** (storage.md §3), so a consumer resumes with
   Fetch(committed), and the stats service computes lag as
   `high_watermark - committed` in messages.
+- **Confirms for client.md: committed offset = next offset to read** (the assumption
+  stated in storage.md §3 for Track 2's consumer section). `commit` stores last returned
+  offset + 1 (§8).
 - No lease: committed offsets outlive the consumers that wrote them.
 - **Guarded commit:** a commit is a transaction that succeeds only if the owner key
   `/mk/groups/<G>/owners/<topic>/<p>` is **attached to this consumer's lease** (etcd
