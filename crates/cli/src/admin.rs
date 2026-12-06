@@ -294,7 +294,7 @@ mod tests {
         // No brokers at all: a bad request must fail on its own rules,
         // not with NoBrokerAvailable.
         let admin = Admin::new(vec![], "t".into(), Duration::from_secs(1));
-        for bad in ["chat room", ".", ".."] {
+        for bad in ["chat room", "Chat", ".", ".."] {
             assert!(matches!(
                 admin.create_topic(bad, 1).await,
                 Err(CliError::InvalidTopicName(name)) if name == bad

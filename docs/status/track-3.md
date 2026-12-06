@@ -7,7 +7,7 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M0 done (D1–D14 on main). M1 protocol codec and producer: in review.
+M0 done (D1–D14 on main). M1 protocol codec and producer, M2 `mk` CLI: in review.
 
 ## Done on main
 - nothing yet (scaffold only)
@@ -30,11 +30,11 @@ M0 done (D1–D14 on main). M1 protocol codec and producer: in review.
   end to end against a fake broker. Its connection, metadata and error code are still
   private copies; by Monday noon they move into the shared `conn.rs` / `metadata.rs` /
   `error.rs` (D7) for Track 2's fetch loop (PLAN Mon).
-- `mk` CLI (branch `feat/cli-commands`, not on main): `mk create` (`--partitions`,
-  `--if-not-exists`), `mk produce` (stdin lines, `--key`, `--key-separator`,
-  `--partition`, `-v`), `mk topics`, `mk offsets`; bootstrap from `-b` or `MK_BOOTSTRAP`.
-  Tested end to end by running the binary against a fake broker.
-  `mk consume` waits for Track 2's consumer.
+- `mk` CLI (#7, branch `feat/cli-commands`): `mk create` (`--partitions`,
+  `--if-not-exists`; lowercase names, D9), `mk produce` (stdin lines, `--key`,
+  `--key-separator`, `--partition`, `-v`), `mk topics`, `mk offsets`; bootstrap from `-b`
+  or `MK_BOOTSTRAP`. Tested end to end by running the binary against a fake broker.
+  `mk consume` (assign mode, D14) waits for Track 2's consumer (PLAN Tue).
 
 ## Ready for other tracks to use
 - nothing yet. Once #3 and #4 merge (PLAN §4 steps 2–3): `mk-protocol`, including
@@ -42,6 +42,7 @@ M0 done (D1–D14 on main). M1 protocol codec and producer: in review.
 
 ## Blocked on / needs from others
 - #3 and #4: Goon's review and merge (PLAN Mon). Track 1's broker waits on #4.
+- `mk consume`: Track 2's consumer in assign mode (D14, PLAN Tue).
 
 ## Contract change requests
 - none

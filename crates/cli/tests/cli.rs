@@ -365,6 +365,14 @@ async fn create_rejects_bad_requests_before_sending() {
         "{stderr}"
     );
 
+    let upper = mk(&["-b", &addr, "create", "Chat"], "", None).await;
+    assert!(!upper.status.success());
+    let stderr = text(&upper.stderr);
+    assert!(
+        stderr.starts_with("mk: invalid topic name \"Chat\"") && stderr.contains("lowercase"),
+        "{stderr}"
+    );
+
     let dot = mk(&["-b", &addr, "create", ".."], "", None).await;
     assert!(!dot.status.success());
     let stderr = text(&dot.stderr);

@@ -71,8 +71,8 @@ impl fmt::Display for CliError {
             Self::TopicExists(topic) => write!(f, "topic {topic:?} already exists"),
             Self::InvalidTopicName(topic) => write!(
                 f,
-                "invalid topic name {topic:?}: use 1 to {} characters from A-Z, a-z, 0-9, \
-                 '.', '_' and '-' ('.' and '..' alone are reserved)",
+                "invalid topic name {topic:?}: use 1 to {} characters from a-z (lowercase), \
+                 0-9, '.', '_' and '-' ('.' and '..' alone are reserved)",
                 CreateTopicRequest::MAX_NAME_LEN
             ),
             Self::InvalidPartitionCount(count) => write!(
@@ -158,8 +158,8 @@ mod tests {
         );
         assert_eq!(
             CliError::InvalidTopicName("a b".into()).to_string(),
-            "invalid topic name \"a b\": use 1 to 200 characters from A-Z, a-z, 0-9, \
-             '.', '_' and '-' ('.' and '..' alone are reserved)"
+            "invalid topic name \"a b\": use 1 to 200 characters from a-z (lowercase), \
+             0-9, '.', '_' and '-' ('.' and '..' alone are reserved)"
         );
         assert_eq!(
             CliError::InvalidPartitionCount(0).to_string(),
