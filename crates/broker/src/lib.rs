@@ -5,6 +5,7 @@
 //! tests can drive them without a process.
 
 pub mod broker_id;
+pub mod cluster;
 pub mod config;
 pub mod error;
 pub mod registry;

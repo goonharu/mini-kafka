@@ -25,6 +25,11 @@ M2 (broker): started on branch `feat/broker-server`
   - [x] TCP accept loop with D1 framing (u32 BE length, 16 MiB max), one task per
     connection, answers in request order; dispatch is a stub that closes the connection
     until #4 merges. Draft PR #14.
+  - [x] etcd side of Metadata and CreateTopic (D11): live brokers and placements read at
+    one revision (leader = placed broker if alive, else -1; missing topics left out);
+    CreateTopic checks D9 name (17) and 1-128 partitions (37) before etcd, places
+    round-robin over live brokers from a random start, one create-only transaction (36
+    if the topic exists). Not wired to the wire protocol until #4 merges.
 
 ## Ready for other tracks to use
 - **Broker settings** (on `feat/broker-server`, not merged yet; names are final). Each
@@ -48,6 +53,8 @@ M2 (broker): started on branch `feat/broker-server`
 
 ## Blocked on / needs from others
 - `mk-protocol` codec (#4, Track 3) for broker dispatch; stubbed until it merges.
+- `mk-storage` (#9/#10/#11) for Produce/Fetch; the broker has its own copy of the D9
+  name check until #10 merges.
 
 ## Contract change requests
 - none on this branch (storage.md requests are on #10)
