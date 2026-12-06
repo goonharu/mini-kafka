@@ -1,0 +1,12 @@
+//! Mini Kafka broker: serves partition logs from `mk-storage` over the wire
+//! protocol and registers itself in etcd (D11, D12).
+//!
+//! The binary (`main.rs`) only parses settings and starts the pieces here, so
+//! tests can drive them without a process.
+
+pub mod broker_id;
+pub mod config;
+pub mod error;
+
+pub use config::{Args, Config};
+pub use error::{BrokerError, Result};
