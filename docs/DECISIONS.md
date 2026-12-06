@@ -120,8 +120,9 @@ the draft is updated to match (see `docs/PLAN.md`).
 ### D4: Stored format and offset stamping
 - **Chosen:** stored format = wire format, so Fetch can sendfile. Storage calls
   `mk_protocol::assign_offsets` inside `Log::append`, under the partition's writer lock
-  (`mk-storage` depends on `mk-protocol`). `assign_offsets` returns the count **and each
-  message's start position**, so storage indexes without parsing the set twice.
+  (`mk-storage` depends on `mk-protocol`). `assign_offsets` returns **each message's byte
+  range** within the set (`Vec<Range<usize>>`; the count is its length), so storage
+  indexes without parsing the set twice.
 - **Rejected:** the broker stamping offsets itself (needs the same lock in a worse place).
 
 ### D5: Fetch semantics
@@ -142,7 +143,9 @@ the draft is updated to match (see `docs/PLAN.md`).
   (Track 2), shared `conn.rs`, `metadata.rs`, `error.rs`. One request in flight per
   connection; one `ClientError` (`#[non_exhaustive]`, `Clone`); the producer has one request
   in flight in total; key hash = CRC32 mod partition count; a `group` Cargo feature gates
-  only `group/`, so producer-only tools skip `etcd-client`.
+  only `group/`, so producer-only tools skip `etcd-client`. `ClientError::Etcd` holds an
+  `Arc<dyn Error + Send + Sync>` (so `ClientError` stays `Clone`) and exists in every build,
+  with or without the feature.
 
 ### D8: Durability (revised 2026-12-06 after the #8 reviews)
 - **Chosen:** **fsync before ack.** `Log::append` writes the set, fsyncs the segment

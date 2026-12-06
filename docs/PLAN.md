@@ -21,19 +21,20 @@ changes only by group agreement, through a docs PR.
 
 The demo the must list adds up to, in Docker Compose (3 brokers + etcd):
 
-1. `mk topics create chat --partitions 6` → partitions placed over the 3 brokers (D11).
-2. `mk produce --topic chat --key <room>` → messages stored on the partition's broker (D4).
+1. `mk create chat --partitions 6` → partitions placed over the 3 brokers (D11).
+2. `mk produce chat --key-separator :` with lines like `room1:hello` → each room's
+   messages stored on its partition's broker (D4).
 3. Two or three `apps/stats` instances in one group split the partitions (Algorithm 1, D13)
    and print per-room counts and lag (D3).
 4. Kill one stats instance → the others rebalance and carry on from the committed offsets.
-5. `mk consume --topic chat` (assign mode, D14) shows every message as it arrives (long-poll).
+5. `mk consume chat` (assign mode, D14) shows every message as it arrives (long-poll).
 
 ## 2. Day by day
 
 | Day | Track 1: Goon (broker and storage) | Track 2: Hardik (groups and consumer) | Track 3: Arthur (protocol, producer, deploy) |
 |---|---|---|---|
-| **Sun 6 (tonight)** | Approve and merge this PR · `validate_topic_name` → lowercase (D9) · review #3, #4 | Approve this PR · start group membership on leases and the one-revision watch (D13), against a local etcd, no broker needed | Approve this PR · apply the M0 code changes to #4: `MAGIC = 1`, `assign_offsets` returns start positions, CreateTopic codec, lowercase topic check |
-| **Mon 7** | Merge #3 → #4 → #8 → #9 → #10/#11 · swap the test stamper for `assign_offsets` (use its ranges, drop `message_bounds`) · **storage:** fsync before publish in `append`, directory fsync after new files (D8) · **broker:** TCP server, Produce, Fetch, ListOffsets on storage · etcd registration (D12) · Metadata from etcd · CreateTopic (D11) · placement checks (errors 3, 6) · reject negative Fetch `max_bytes` · write a `broker.id` file in `data_dir` and refuse to start on a mismatch · create a partition's log lazily (`get_or_create`) after the placement check says it is ours | Merge #12 · **Algorithm 1** and ownership transactions (D13) · consumer fetch loop and assign mode (D14), tested against Arthur's fake broker | Merge #5 → #6 → #7 · `mk topics create` on CreateTopic · **Docker Compose:** 3 brokers + etcd, `advertised_addr`, a `chat` topic |
+| **Sun 6 (tonight)** | Approve and merge this PR · `validate_topic_name` → lowercase (D9) · review #3, #4 | Approve this PR · start group membership on leases and the one-revision watch (D13), against a local etcd, no broker needed | Approve this PR · apply the M0 code changes to #4: `MAGIC = 1` and the lowercase topic check (D9); the byte ranges and the CreateTopic codec are already on #4 |
+| **Mon 7** | Merge #3 → #4 → #8 → #9 → #10/#11 · swap the test stamper for `assign_offsets` (use its byte ranges, drop `message_bounds`; storage's test messages move to `MAGIC = 1` in the same step) · **storage:** fsync before publish in `append`, directory fsync after new files (D8) · **broker:** TCP server, Produce, Fetch, ListOffsets on storage · etcd registration (D12) · Metadata from etcd · CreateTopic (D11) · placement checks (errors 3, 6) · reject negative Fetch `max_bytes` · write a `broker.id` file in `data_dir` and refuse to start on a mismatch · create a partition's log lazily (`get_or_create`) after the placement check says it is ours | Merge #12 · **Algorithm 1** and ownership transactions (D13) · consumer fetch loop and assign mode (D14), tested against Arthur's fake broker | Merge #5 → #6 → #7 (`mk create` on CreateTopic is already on #7) · **Docker Compose:** 3 brokers + etcd, `advertised_addr`, a `chat` topic |
 | **Tue 8** | **Integration by midday** (section 3) · long-poll Fetch on the notifier · fix what integration finds | Guarded commits (D13) · **`apps/stats`:** per-room counts and lag, run as a group | `mk consume` (assign mode) once the consumer lands · help integration · stretch: chat TUI |
 | **Wed 9** | **Feature freeze at noon** · demo rehearsal · README run instructions · contract docs → decided | Same | Same |
 
@@ -48,8 +49,10 @@ before this passes.
 
 ## 4. Merge order
 
-Each PR is rebased on `main` after the one before it merges. The track's reviewer
-approves and merges within 4 hours (W5); nobody merges their own PR.
+No force-pushes (AGENTS.md §6). After a PR merges, the next PR's base is retargeted to
+`main` (GitHub does this by itself when the merged base branch is deleted) and `main` is
+**merged** into it, not rebased. The track's reviewer approves and merges within 4 hours
+(W5); nobody merges their own PR.
 
 | Step | PR | What | Reviewer |
 |---|---|---|---|
