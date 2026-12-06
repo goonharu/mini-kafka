@@ -56,16 +56,18 @@ impl CreateTopicRequest {
     ///
     /// [`ErrorCode::InvalidTopicException`] if `topic` is empty, longer than
     /// [`Self::MAX_NAME_LEN`], `.` or `..`, or has a character outside
-    /// `[A-Za-z0-9._-]`; otherwise [`ErrorCode::InvalidPartitions`] if
+    /// `[a-z0-9._-]`; otherwise [`ErrorCode::InvalidPartitions`] if
     /// `partitions` is below 1 or above [`Self::MAX_PARTITIONS`].
+    ///
+    /// Names are lowercase only, so `Chat` and `chat` can never be two topics
+    /// whose directories collide on a case-insensitive disk (D9).
     pub fn validate(&self) -> Result<(), ErrorCode> {
         let name_ok = !self.topic.is_empty()
             && self.topic.len() <= Self::MAX_NAME_LEN
             && !matches!(self.topic.as_str(), "." | "..")
-            && self
-                .topic
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+            && self.topic.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+            });
         if !name_ok {
             return Err(ErrorCode::InvalidTopicException);
         }
@@ -161,7 +163,8 @@ mod tests {
         for topic in [
             "chat",
             "x",
-            "Chat-room_2.log",
+            "chat-room_2.log",
+            "2026",
             ".chat",
             "...",
             longest.as_str(),
@@ -180,6 +183,9 @@ mod tests {
             too_long.as_str(),
             ".",
             "..",
+            "Chat",
+            "CHAT",
+            "chat-Room_2.log",
             "chat room",
             "chat/0",
             "café",

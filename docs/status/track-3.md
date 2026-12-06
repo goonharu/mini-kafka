@@ -7,21 +7,21 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M0 (contracts, together): in progress
+M0 done (D1–D14 on main). M1 protocol codec: in review.
 
 ## Done on main
 - nothing yet (scaffold only)
 
 ## In progress
-- protocol contract draft (`docs/contracts/protocol.md`, branch `docs/protocol`)
-- `mk-protocol` codec, built against the draft before any D# (branch `feat/protocol-codec`,
-  not on main): every section §1–11 implemented and tested, including CreateTopic (§11,
-  Track 2's request in etcd-keys.md §4), plus broker helpers `assign_offsets` (produce
-  path), `FetchResponse::encode_frame_prefix` (sendfile path) and
-  `CreateTopicRequest::validate` (CreateTopic checks).
-  Where code needed an answer to an open question it takes the draft's proposal:
-  Q8 unknown versions close the connection; Q9 missing topics are left out of Metadata.
-  Waiting on the group's D#s before it can merge.
+- protocol contract draft (`docs/contracts/protocol.md`, #3, branch `docs/protocol`).
+  Still a draft: it says magic 0 and allows uppercase topic names. DECISIONS.md wins
+  until it moves to decided on Wednesday (W6, PLAN §6).
+- `mk-protocol` codec (#4, branch `feat/protocol-codec`): every contract section §1–11
+  implemented and tested, including CreateTopic (D11), plus broker helpers
+  `assign_offsets` (D4, returns each message's byte range), `FetchResponse::encode_frame_prefix`
+  (sendfile path) and `CreateTopicRequest::validate` (CreateTopic checks).
+  M0 code changes done: magic 1 (D2) and lowercase-only topic names (D9).
+  Unknown versions close the connection and Metadata leaves out missing topics (D1).
 - client contract draft, producer half (`docs/contracts/client.md`, branch `docs/client`);
   consumer and group sections are for Track 2 to add.
 - producer in `crates/client/src/producer/` (branch `feat/client-producer`, not on main),
@@ -31,10 +31,11 @@ M0 (contracts, together): in progress
   `lib.rs` only declares the module.
 
 ## Ready for other tracks to use
-- nothing yet
+- nothing yet. Once #3 and #4 merge (PLAN §4 steps 2–3): `mk-protocol`, including
+  `assign_offsets` for storage and `CreateTopicRequest::validate` for the broker.
 
 ## Blocked on / needs from others
-- M0 contracts (wire messages, storage API, client API, etcd keys)
+- #3 and #4: Goon's review and merge (PLAN Mon). Track 1's broker waits on #4.
 
 ## Contract change requests
 - none

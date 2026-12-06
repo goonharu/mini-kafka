@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn only_message_errors_are_corrupt_message() {
-        assert!(DecodeError::UnsupportedMagic(1).is_corrupt_message());
+        assert!(DecodeError::UnsupportedMagic(0).is_corrupt_message());
         assert!(
             DecodeError::CrcMismatch {
                 stored: 1,

@@ -28,7 +28,7 @@ pub enum ErrorCode {
     /// 10: a produced message is above the broker's max message size.
     MessageTooLarge,
     /// 17: CreateTopic `topic` is empty, too long, `.` or `..`, or has a
-    /// character outside `[A-Za-z0-9._-]`.
+    /// character outside `[a-z0-9._-]` (lowercase only, D9).
     InvalidTopicException,
     /// 36: CreateTopic found a topic with that name already.
     TopicAlreadyExists,
