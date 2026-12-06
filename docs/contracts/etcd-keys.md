@@ -183,8 +183,8 @@ Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2
 3. **Compute** from the revision-R read (step 1), per subscribed topic T: P_T = T's
    partitions sorted numerically; C_T = the members subscribed to T, sorted by
    consumer id. With
-   `N = |P_T| / |C_T|` and `R = |P_T| mod |C_T|`, the consumer at index `i` in C_T takes
-   a consecutive range of N partitions, plus one more if `i < R`.
+   `N = |P_T| / |C_T|` and `M = |P_T| mod |C_T|`, the consumer at index `i` in C_T takes
+   a consecutive range of N partitions, plus one more if `i < M`.
 4. **Claim:** for each partition in its range, C runs a transaction that succeeds only
    if the owner key **does not exist**, and then writes it with C's member lease.
 5. **Conflict:** if any claim fails (a peer has not released yet), C releases everything
