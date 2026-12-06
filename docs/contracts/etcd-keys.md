@@ -38,8 +38,19 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 | `/mk/groups/<group>/offsets/<topic>/<p>` | next offset to read | none | the owning consumer (§7) |
 
 - **Root `/mk/`**, so one etcd can be shared with other tools without collisions.
-- **Names** (topic, group, consumer id) use `[A-Za-z0-9._-]` only, the same charset as
-  storage.md open question 6. They can never contain `/`, so every key splits cleanly.
+- **Names** (topic, group, consumer id) use `[A-Za-z0-9._-]` only. They can never contain
+  `/`, so every key splits cleanly.
+- **Answers storage Q6 (topic name charset).** Proposed: topics, groups and `client_id`
+  use `[A-Za-z0-9._-]`, **at most 200 characters**. The limit comes from the storage
+  directory name `<topic>-<partition>` (storage.md §2): 200 + `-` + at most 10 digits
+  (`i32`) = 211 bytes, under ext4's 255-byte `NAME_MAX`. The consumer id (`client_id` +
+  `-` + 16 hex digits, §5) is only used in etcd keys, never as a file name. Topic names
+  are checked by the broker at
+  CreateTopic (§4); `mk-client` checks every name before it builds a key and returns
+  `InvalidName` (§8).
+  *Alt:* any UTF-8 name, escaped in etcd keys and in directory names: more freedom for
+  users, but the escaping must be written and tested twice (etcd keys, storage dirs), and
+  `etcdctl` output gets harder to read.
 - **Numbers** (`broker_id`, `p`, offsets) are decimal text, not zero-padded, as in
   protocol `i32` / `i64`. etcd returns keys in byte order (`10` before `2`), so code
   **parses the number and sorts numerically**, never trusting etcd's order.
@@ -81,16 +92,34 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 
 - One key per partition. A topic's partition count = number of keys under
   `/mk/topics/<topic>/partitions/`; there is no separate count key.
+  *Alt:* one key per topic (`/mk/topics/<topic>` → list of broker ids): creation is a
+  single put, but one change rewrites the whole list, and a watch cannot tell which
+  partition changed.
 - A topic is created in **one transaction**: it succeeds only if
   `/mk/topics/<topic>/partitions/0` does not exist, and then writes all partition keys.
   Every topic has partition 0, so this stops two creators from creating the same topic
   twice. Partitions are placed round-robin over the brokers alive at creation time.
-- Placement is **static** after creation: a partition stays on its broker, and is
-  unavailable (`leader = -1`) while that broker is down. No replication (P3).
-- Who runs the creation transaction is protocol.md open question 4, not decided here.
-- *Alt:* one key per topic (`/mk/topics/<topic>` → list of broker ids): creation is a
-  single put, but one change rewrites the whole list, and a watch cannot tell which
-  partition changed.
+- **Answers storage Q4 (leadership moves without replication).** Proposed: (a)
+  **pinned**. Placement is static after creation: a partition stays on its broker, and is
+  unavailable (`leader = -1`, §3) while that broker is down. No data is lost, offsets
+  never jump, and the archiver's history stays complete. Producers and consumers retry
+  on error 6 / `leader = -1` until the broker is back. No replication (P3).
+  *Alt:* (b) a new broker takes over at the old `high_watermark` stored in etcd. The
+  partition stays writable, but it needs a new key (e.g. `/mk/topics/<topic>/hwm/<p>`)
+  and something that moves leaders. The stored value is either stale (written on a
+  timer: offsets get reused, and committed offsets point at different messages) or costs
+  one etcd write per Produce. History left on the old broker is lost to consumers.
+- **Answers protocol Q4 (topic creation).** Proposed: (b) a **CreateTopic API**
+  (`topic:string  partitions:i32` → `error:i16`). The broker that receives it checks
+  the name (§2) and the partition count, places partitions round-robin over live brokers
+  (§3) and runs the creation transaction above. It adds two error codes for "topic
+  already exists" and "invalid topic / partition count" (Kafka numbering, to be fixed in
+  protocol.md). Only brokers write `/mk/topics/`, and producer-only clients stay
+  etcd-free (client.md §3, §9 below). (a) Auto-create on first produce is rejected:
+  a typo creates a topic, and the partition count is a broker default.
+  *Alt:* (c) `mk` runs the creation transaction against etcd itself: no protocol change,
+  but `mk` then needs `etcd-client` and the key layout, which breaks client.md §3 and the
+  producer-only Cargo feature (§9).
 
 ## 5. Group membership
 
@@ -189,12 +218,12 @@ consumer.close().await?;                    // release owners, revoke lease; no 
 - **Manual commit after processing** (at-least-once, P3): `commit` stores, for each
   partition, last returned offset + 1 (§7). A crash between `poll` and `commit` means
   those records are delivered again.
-- **`close` does not commit.** It releases the owner keys and revokes the lease. A
-  caller that wants its last poll kept calls `commit()` before `close()`; otherwise
-  those records are delivered again to the next owner.
   *Alt:* a `Stream` of records with auto-commit on a timer: more idiomatic in async
   Rust, but a timer can commit records that were not processed yet (at-most-once on a
   crash).
+- **`close` does not commit.** It releases the owner keys and revokes the lease. A
+  caller that wants its last poll kept calls `commit()` before `close()`; otherwise
+  those records are delivered again to the next owner.
 - **Fetching:** one Fetch per owned partition, sent to its leader from the shared
   `Cluster` (client.md §3), on connections separate from any producer (client.md §2).
   The consumer handles the partial tail (protocol §6) and checks every message's CRC end
