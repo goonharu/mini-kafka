@@ -14,7 +14,8 @@ use crate::primitive::get_i16;
 pub enum ErrorCode {
     /// 0: success.
     None,
-    /// -1: unexpected broker error, or an unsupported ListOffsets `time`.
+    /// -1: unexpected broker error (such as etcd failing during CreateTopic),
+    /// or an unsupported ListOffsets `time`.
     Unknown,
     /// 1: Fetch `offset` is below the earliest or above the high watermark.
     OffsetOutOfRange,
@@ -26,6 +27,13 @@ pub enum ErrorCode {
     NotLeaderForPartition,
     /// 10: a produced message is above the broker's max message size.
     MessageTooLarge,
+    /// 17: CreateTopic `topic` is empty, too long or has a character outside
+    /// `[A-Za-z0-9._-]`.
+    InvalidTopicException,
+    /// 36: CreateTopic found a topic with that name already.
+    TopicAlreadyExists,
+    /// 37: CreateTopic `partitions` is below 1 or above the maximum.
+    InvalidPartitions,
 }
 
 impl ErrorCode {
@@ -39,6 +47,9 @@ impl ErrorCode {
             Self::UnknownTopicOrPartition => 3,
             Self::NotLeaderForPartition => 6,
             Self::MessageTooLarge => 10,
+            Self::InvalidTopicException => 17,
+            Self::TopicAlreadyExists => 36,
+            Self::InvalidPartitions => 37,
         }
     }
 
@@ -53,6 +64,9 @@ impl ErrorCode {
             3 => Self::UnknownTopicOrPartition,
             6 => Self::NotLeaderForPartition,
             10 => Self::MessageTooLarge,
+            17 => Self::InvalidTopicException,
+            36 => Self::TopicAlreadyExists,
+            37 => Self::InvalidPartitions,
             _ => Self::Unknown,
         }
     }
@@ -88,7 +102,7 @@ mod tests {
 
     use super::*;
 
-    const ALL: [ErrorCode; 7] = [
+    const ALL: [ErrorCode; 10] = [
         ErrorCode::None,
         ErrorCode::Unknown,
         ErrorCode::OffsetOutOfRange,
@@ -96,12 +110,15 @@ mod tests {
         ErrorCode::UnknownTopicOrPartition,
         ErrorCode::NotLeaderForPartition,
         ErrorCode::MessageTooLarge,
+        ErrorCode::InvalidTopicException,
+        ErrorCode::TopicAlreadyExists,
+        ErrorCode::InvalidPartitions,
     ];
 
     #[test]
     fn codes_match_kafka() {
         let codes: Vec<i16> = ALL.iter().map(|c| c.code()).collect();
-        assert_eq!(codes, [0, -1, 1, 2, 3, 6, 10]);
+        assert_eq!(codes, [0, -1, 1, 2, 3, 6, 10, 17, 36, 37]);
     }
 
     #[test]
