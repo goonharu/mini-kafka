@@ -133,7 +133,9 @@ the draft is updated to match (see `docs/PLAN.md`).
 
 ### D6: Size limit
 - **Chosen:** one `max_message_bytes` (1 MiB) from one deploy setting, shared by broker,
-  storage and producer.
+  storage and producer. It measures the **whole message including its 12-byte header**
+  (`offset` + `size`), as storage's `check_message_size` and the producer's
+  `Message::encoded_len` already do.
 
 ### D7: Client crate
 - **Chosen:** one `mk-client` crate: `producer/` (Track 3), `consumer/` and `group/`
@@ -142,13 +144,17 @@ the draft is updated to match (see `docs/PLAN.md`).
   in flight in total; key hash = CRC32 mod partition count; a `group` Cargo feature gates
   only `group/`, so producer-only tools skip `etcd-client`.
 
-### D8: Durability
-- **Chosen:** an append is visible and acked once it reaches the OS page cache; fsync every
-  1 s, at segment roll and at clean shutdown. A machine crash can lose up to ~1 s of acked
-  messages; a consumer whose committed offset is then past the log end resets and logs a
-  warning.
-- **Rejected:** fsync before every ack (disk latency on every produce); expose only after
-  flush (the paper; up to 1 s extra chat latency).
+### D8: Durability (revised 2026-12-06 after the #8 reviews)
+- **Chosen:** **fsync before ack.** `Log::append` writes the set, fsyncs the segment
+  (`sync_data`), then publishes the new `high_watermark`, and only then does the broker ack
+  the Produce. New segment files and partition directories are followed by an fsync of
+  their directory. "Acked" therefore means "on disk", and offsets never go backwards after
+  a crash. The cost is one fsync per Produce request (the producer batches).
+- **Rejected:** fsync on a 1 s timer (a machine crash truncates the log, so offsets are
+  reused and a consumer can silently skip messages, as the #8 reviews showed); expose only
+  after flush (the paper; still loses acked messages, and adds up to 1 s chat latency).
+- The consumer still treats a committed offset past the log end as a reset with a warning,
+  as a safety net.
 
 ### D9: Topic names
 - **Chosen:** topic names use **lowercase** `[a-z0-9._-]`, 1 to 200 characters, not `.` or
@@ -202,13 +208,13 @@ the draft is updated to match (see `docs/PLAN.md`).
 ### W6: Scope for the 2026-12-09 deadline
 The whole project is due **Wednesday 2026-12-09**. Scope is cut to one working path
 that shows the paper's ideas end to end.
-- **Must:** protocol codec, producer, `mk` CLI (produce, topics, consume), storage,
+- **Must:** protocol codec, producer, `mk` CLI (produce, topics, consume), storage with
+  fsync before ack (D8),
   broker (Produce, Fetch with long-poll, ListOffsets, Metadata, CreateTopic, etcd
   registration), consumer groups with Algorithm 1 and guarded commits, one group app
   (`apps/stats`), Docker Compose with 3 brokers + etcd.
-- **Stretch (only after the must list works):** chat TUI on assign mode, fsync timer
-  (D8), sendfile (reads copy until then), minimal log reopen after a broker restart,
-  Phase 2 on laptops.
+- **Stretch (only after the must list works):** chat TUI on assign mode, sendfile (reads
+  copy until then), minimal log reopen after a broker restart, Phase 2 on laptops.
 - **Cut:** gateway and web page, archiver, retention, full crash recovery, benchmarks.
 - Contract docs (`docs/contracts/`) are updated from draft to decided **last**; until then
   DECISIONS.md wins wherever they disagree.

@@ -33,7 +33,7 @@ The demo the must list adds up to, in Docker Compose (3 brokers + etcd):
 | Day | Track 1: Goon (broker and storage) | Track 2: Hardik (groups and consumer) | Track 3: Arthur (protocol, producer, deploy) |
 |---|---|---|---|
 | **Sun 6 (tonight)** | Approve and merge this PR · `validate_topic_name` → lowercase (D9) · review #3, #4 | Approve this PR · start group membership on leases and the one-revision watch (D13), against a local etcd, no broker needed | Approve this PR · apply the M0 code changes to #4: `MAGIC = 1`, `assign_offsets` returns start positions, CreateTopic codec, lowercase topic check |
-| **Mon 7** | Merge #3 → #4 → #8 → #9 → #10/#11 · swap the test stamper for `assign_offsets` · **broker:** TCP server, Produce, Fetch, ListOffsets on storage · etcd registration (D12) · Metadata from etcd · CreateTopic (D11) · placement checks (errors 3, 6) | Merge #12 · **Algorithm 1** and ownership transactions (D13) · consumer fetch loop and assign mode (D14), tested against Arthur's fake broker | Merge #5 → #6 → #7 · `mk topics create` on CreateTopic · **Docker Compose:** 3 brokers + etcd, `advertised_addr`, a `chat` topic |
+| **Mon 7** | Merge #3 → #4 → #8 → #9 → #10/#11 · swap the test stamper for `assign_offsets` (use its ranges, drop `message_bounds`) · **storage:** fsync before publish in `append`, directory fsync after new files (D8) · **broker:** TCP server, Produce, Fetch, ListOffsets on storage · etcd registration (D12) · Metadata from etcd · CreateTopic (D11) · placement checks (errors 3, 6) · reject negative Fetch `max_bytes` · write a `broker.id` file in `data_dir` and refuse to start on a mismatch · create a partition's log lazily (`get_or_create`) after the placement check says it is ours | Merge #12 · **Algorithm 1** and ownership transactions (D13) · consumer fetch loop and assign mode (D14), tested against Arthur's fake broker | Merge #5 → #6 → #7 · `mk topics create` on CreateTopic · **Docker Compose:** 3 brokers + etcd, `advertised_addr`, a `chat` topic |
 | **Tue 8** | **Integration by midday** (section 3) · long-poll Fetch on the notifier · fix what integration finds | Guarded commits (D13) · **`apps/stats`:** per-room counts and lag, run as a group | `mk consume` (assign mode) once the consumer lands · help integration · stretch: chat TUI |
 | **Wed 9** | **Feature freeze at noon** · demo rehearsal · README run instructions · contract docs → decided | Same | Same |
 
@@ -66,11 +66,12 @@ approves and merges within 4 hours (W5); nobody merges their own PR.
 ## 5. Stretch, in order (only after section 3 passes)
 
 1. Chat TUI on assign mode (Arthur)
-2. fsync timer, D8 (Goon)
-3. Minimal log reopen, so a broker can restart with its data (Goon). Until then a broker
-   restart needs a fresh data directory; the demo kills a **consumer**, not a broker.
-4. sendfile on Linux and macOS (Goon)
-5. Phase 2 on laptops, using `advertised_addr` (Arthur)
+2. Minimal log reopen, so a broker can restart with its data (Goon). Until then a broker
+   restart needs a fresh data directory and a fresh etcd; the demo kills a **consumer**,
+   not a broker.
+3. sendfile on Linux (Goon). Brokers run in Docker, so Linux only; native dev runs keep
+   the `pread` copy path.
+4. Phase 2 on laptops, brokers in Docker, using `advertised_addr` (Arthur)
 
 Cut for this deadline (W6): gateway and web page, archiver, retention, full crash
 recovery, benchmarks.
