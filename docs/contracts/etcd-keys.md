@@ -308,6 +308,11 @@ let records = reader.poll().await?;        // same records as group mode; no com
   error 1 (e.g. after retention), the consumer asks ListOffsets for `Earliest` (default:
   the archiver and stats need all history) or `Latest` (chat clients that only want new
   messages).
+- **Committed offset past the log end** (error 1 with `offset > high_watermark`, e.g. after
+  a machine crash truncated the log, storage.md §9): the consumer resets as above and
+  **logs a warning** with the partition, the committed offset and the high watermark.
+  This is a safety net only: if new messages pass the committed offset before the next
+  fetch, the skip is silent. Only fsync before ack (storage Q1, option (A)) prevents it.
 - **During a rebalance** `poll` waits. Records already buffered from partitions C no
   longer owns are dropped, because their new owner re-reads them from the committed
   offset.
