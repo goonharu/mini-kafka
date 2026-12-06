@@ -50,6 +50,7 @@ response = correlation_id:u32  body
 | 1 | Fetch | |
 | 2 | ListOffsets | |
 | 3 | Metadata | |
+| 19 | CreateTopic | |
 
 - The response does not repeat `api_key`; the client knows it from its own request.
 - **Ordering:** the broker answers the requests on one connection in the order they
@@ -122,6 +123,10 @@ response: error:i16  high_watermark:i64  message_set:bytes   <- always last
   rest, and next fetches from the last whole message's offset + 1.
   *Alt:* broker trims to a message boundary using its index: cleaner client, more broker
   work per fetch.
+- **A response may exceed `max_bytes`** (proposed answer to open question 6,
+  `storage.md` §7): if the first message alone is bigger than `max_bytes`, the broker
+  returns all of it anyway (Kafka KIP-74), but never more than `max_message_bytes` plus
+  headers. Clients decode it as usual.
 - `offset` below the earliest or above `high_watermark` -> error 1. `offset ==
   high_watermark` -> wait, then possibly return an empty set.
 
@@ -166,6 +171,9 @@ Same numbers and names as Kafka, so Kafka's docs work as a reference.
 | 3 | UNKNOWN_TOPIC_OR_PARTITION | Produce, Fetch, ListOffsets |
 | 6 | NOT_LEADER_FOR_PARTITION | Produce, Fetch, ListOffsets |
 | 10 | MESSAGE_TOO_LARGE | Produce: a message above the broker's max message size |
+| 17 | INVALID_TOPIC_EXCEPTION | CreateTopic: bad topic name (section 11) |
+| 36 | TOPIC_ALREADY_EXISTS | CreateTopic |
+| 37 | INVALID_PARTITIONS | CreateTopic: `partitions` < 1 or > 128 |
 
 - Protocol errors (frame too large, malformed header, unknown `api_key`/`api_version`)
   have no code: the broker closes the connection.
@@ -182,7 +190,44 @@ Same numbers and names as Kafka, so Kafka's docs work as a reference.
 - *Alt:* an ApiVersions API (Kafka KIP-35) so clients can negotiate. Useful once a second
   version exists; not needed for v0.
 
-## 11. Open questions
+## 11. CreateTopic (api_key 19)
+
+Added for open question 4, following the proposed answer in `etcd-keys.md` §4.
+
+```
+request:  topic:string  partitions:i32
+response: error:i16
+```
+
+- Any broker can answer. It checks the request, places the partitions round-robin over
+  the live brokers, and writes them in one etcd transaction that succeeds only if the
+  topic does not exist yet (`etcd-keys.md` §4). No controller is needed: if two clients
+  create the same topic at once, etcd lets exactly one transaction succeed and the other
+  client gets error 36 (DDIA ch. 9: compare-and-set on a linearizable store).
+- Checks, in this order, so a bad request never reaches etcd:
+  - `topic` empty, longer than 200 characters, or with a character outside
+    `[A-Za-z0-9._-]` (`etcd-keys.md` §2) -> error 17.
+  - `partitions` < 1 or > 128 -> error 37. 128 is etcd's default `--max-txn-ops`: the
+    transaction writes one key per partition, and etcd refuses a transaction with more
+    operations than that.
+  - The topic already exists (the transaction's compare fails) -> error 36.
+  - etcd returns an error or cannot be reached -> error -1.
+- Error 0 means the topic's keys are committed in etcd. A broker that caches etcd state
+  may see the new topic a moment later, so a request sent right away can still get
+  error 3 (or a Metadata response without the topic); clients refresh metadata and
+  retry, as for any error 3 (section 7). DDIA ch. 5: no read-your-writes guarantee
+  through a cache that lags behind the store.
+- A retry after a lost response can get error 36 for the topic its first try created,
+  so a client that only needs the topic to exist (e.g. the chat app at startup) treats
+  36 as success.
+- *Alt:* Kafka's CreateTopics (KIP-4): a `topics` array, each with replication settings,
+  and a per-topic `error`. Many topics per round trip, but nested errors; we have no
+  replication (P3), and `mk` creates one topic per command.
+
+## 12. Open questions
+
+Answers proposed in the other M0 drafts are noted under each question. None is decided
+until the group records it as a D#.
 
 **Depend on other contracts**
 
@@ -191,31 +236,51 @@ Same numbers and names as Kafka, so Kafka's docs work as a reference.
    Byte (Kafka paper, 2011): offset = file position, no index, but the `offset` field is
    redundant and offsets are not consecutive. Changes the meaning of `offset`,
    `base_offset`, `high_watermark`, Fetch, ListOffsets and error 1.
+   **Proposed answer** (`storage.md` §3): logical offsets, numbered 0, 1, 2, ... per
+   partition, as `assign_offsets` already does.
 2. **Stored message format = wire format** -> `storage.md`.
    Needed for `sendfile` (section 6). If storage keeps another format, Fetch must
    re-encode and putting `message_set` last no longer buys anything.
+   **Proposed answer** (`storage.md` §4): yes. A `.log` file is the produced message sets
+   with offsets written in, so any range that starts on a message boundary can be sent
+   with `sendfile` unchanged.
 3. **Consumers use etcd directly for groups and committed offsets** -> `etcd-keys.md`.
    If yes, this protocol needs no OffsetCommit / JoinGroup APIs (Kafka paper: consumers
    coordinate through ZooKeeper). If no, we add them (modern Kafka group coordinator).
    Cost of "yes": every consumer (stats, archiver, chat, gateway) needs etcd access.
+   **Proposed answer** (`etcd-keys.md` §1): yes, for group keys only (members, owners,
+   committed offsets). Partition leaders still come from Metadata (section 7), so no
+   group APIs are added here.
 4. **Topic creation** -> `etcd-keys.md` (and this file if an API is added).
    a) Auto-create on first produce: zero ceremony, but typos create topics and the
    partition count is a broker default. b) CreateTopic API: explicit, broker validates
    and writes etcd; one more API here. c) `mk` writes to etcd directly: no protocol
    change, but `mk` needs etcd access and the key layout.
+   **Proposed answer** (`etcd-keys.md` §4): b), a CreateTopic API
+   (`topic:string  partitions:i32` -> `error:i16`). Drafted in section 11 with
+   `api_key` 19 and Kafka's error codes. `etcd-keys.md` §4 asks for two codes, one of
+   them for both a bad name and a bad partition count; Kafka has one for each (17, 37),
+   plus 36 for a topic that already exists.
 
 **Raised while drafting**
 
-5. **Head-of-line blocking from rule 4.** A long-poll Fetch holds its connection for up
-   to `max_wait_ms`. Proposed: clients open a separate connection for long-poll fetches;
-   or switch to out-of-order responses (section 3 alt).
+5. **Head-of-line blocking from the in-order rule (section 3).** A long-poll Fetch holds
+   its connection for up to `max_wait_ms`. Proposed: clients open a separate connection
+   for long-poll fetches; or switch to out-of-order responses (section 3 alt).
+   **Still open.** It now affects the consumer: `etcd-keys.md` §8 sends one long-poll
+   Fetch per owned partition, so on one shared connection each fetch waits behind the
+   others.
 6. **First message bigger than `max_bytes`.** The client gets only a partial message and
    makes no progress. a) Client sees zero whole messages and retries with a larger
    `max_bytes` (old Kafka consumer). b) Broker always returns at least one whole message
    (Kafka KIP-74).
+   **Proposed answer** (`storage.md` §7): b). Section 6 notes that a response may then
+   exceed `max_bytes`.
 7. **Timestamp source.** Producer sets it (CreateTime) or broker overwrites it
    (LogAppendTime). Broker overwrite means recomputing the CRC, since `timestamp` is
    under it.
+   **Proposed answer** (`client.md` §9, `storage.md` §4): CreateTime. The producer sets
+   `timestamp` and the broker stores it unchanged, so no CRC is recomputed.
 8. **Rejecting unknown versions.** Close the connection (proposed) vs an
    UNSUPPORTED_VERSION (Kafka code 35) response, which needs a body shape that every
    API version agrees on.

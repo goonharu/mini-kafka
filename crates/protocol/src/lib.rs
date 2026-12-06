@@ -14,7 +14,8 @@
 //!   [`assign_offsets`] on the mutable message set, then append it as-is;
 //!   the byte ranges it returns locate each message for the offset index.
 //!   For Fetch, write [`FetchResponse::encode_frame_prefix`] and `sendfile()`
-//!   the set.
+//!   the set. For CreateTopic, run [`CreateTopicRequest::validate`] before
+//!   touching etcd.
 //! - **Client:** [`Request::encode`] with a fresh `correlation_id`;
 //!   [`Response::decode`] the reply with the request's [`ApiKey`] and check
 //!   the id. Build message sets with [`encode_message_set`]; read fetched
@@ -29,6 +30,7 @@ pub mod message;
 pub mod primitive;
 pub mod rpc;
 
+pub use api::create_topic::{CreateTopicRequest, CreateTopicResponse};
 pub use api::fetch::{FetchRequest, FetchResponse};
 pub use api::list_offsets::{ListOffsetsRequest, ListOffsetsResponse};
 pub use api::metadata::{

@@ -26,6 +26,8 @@ pub enum ApiKey {
     ListOffsets = 2,
     /// List brokers, topics and partition leaders.
     Metadata = 3,
+    /// Create a topic with a fixed number of partitions.
+    CreateTopic = 19,
 }
 
 impl From<ApiKey> for u16 {
@@ -43,6 +45,7 @@ impl TryFrom<u16> for ApiKey {
             1 => Ok(Self::Fetch),
             2 => Ok(Self::ListOffsets),
             3 => Ok(Self::Metadata),
+            19 => Ok(Self::CreateTopic),
             other => Err(DecodeError::UnknownApiKey(other)),
         }
     }
@@ -137,6 +140,7 @@ mod tests {
         assert_eq!(u16::from(ApiKey::Fetch), 1);
         assert_eq!(u16::from(ApiKey::ListOffsets), 2);
         assert_eq!(u16::from(ApiKey::Metadata), 3);
+        assert_eq!(u16::from(ApiKey::CreateTopic), 19);
     }
 
     #[test]
@@ -146,6 +150,7 @@ mod tests {
             ApiKey::Fetch,
             ApiKey::ListOffsets,
             ApiKey::Metadata,
+            ApiKey::CreateTopic,
         ] {
             assert_eq!(ApiKey::try_from(u16::from(key)), Ok(key));
         }
