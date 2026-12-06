@@ -50,6 +50,7 @@ response = correlation_id:u32  body
 | 1 | Fetch | |
 | 2 | ListOffsets | |
 | 3 | Metadata | |
+| 19 | CreateTopic | |
 
 - The response does not repeat `api_key`; the client knows it from its own request.
 - **Ordering:** the broker answers the requests on one connection in the order they
@@ -170,6 +171,9 @@ Same numbers and names as Kafka, so Kafka's docs work as a reference.
 | 3 | UNKNOWN_TOPIC_OR_PARTITION | Produce, Fetch, ListOffsets |
 | 6 | NOT_LEADER_FOR_PARTITION | Produce, Fetch, ListOffsets |
 | 10 | MESSAGE_TOO_LARGE | Produce: a message above the broker's max message size |
+| 17 | INVALID_TOPIC_EXCEPTION | CreateTopic: bad topic name (section 11) |
+| 36 | TOPIC_ALREADY_EXISTS | CreateTopic |
+| 37 | INVALID_PARTITIONS | CreateTopic: `partitions` < 1 or > 128 |
 
 - Protocol errors (frame too large, malformed header, unknown `api_key`/`api_version`)
   have no code: the broker closes the connection.
@@ -186,7 +190,41 @@ Same numbers and names as Kafka, so Kafka's docs work as a reference.
 - *Alt:* an ApiVersions API (Kafka KIP-35) so clients can negotiate. Useful once a second
   version exists; not needed for v0.
 
-## 11. Open questions
+## 11. CreateTopic (api_key 19)
+
+Added for open question 4, following the proposed answer in `etcd-keys.md` §4.
+
+```
+request:  topic:string  partitions:i32
+response: error:i16
+```
+
+- Any broker can answer. It checks the request, places the partitions round-robin over
+  the live brokers, and writes them in one etcd transaction that succeeds only if the
+  topic does not exist yet (`etcd-keys.md` §4). No controller is needed: if two clients
+  create the same topic at once, etcd lets exactly one transaction succeed and the other
+  client gets error 36 (DDIA ch. 9: compare-and-set on a linearizable store).
+- Checks, in this order, so a bad request never reaches etcd:
+  - `topic` empty, longer than 200 characters, or with a character outside
+    `[A-Za-z0-9._-]` (`etcd-keys.md` §2) -> error 17.
+  - `partitions` < 1 or > 128 -> error 37. 128 is etcd's default `--max-txn-ops`: the
+    transaction writes one key per partition, and etcd refuses a transaction with more
+    operations than that.
+  - The topic already exists (the transaction's compare fails) -> error 36.
+  - etcd returns an error or cannot be reached -> error -1.
+- Error 0 means the topic's keys are committed in etcd. A broker that caches etcd state
+  may see the new topic a moment later, so a request sent right away can still get
+  error 3 (or a Metadata response without the topic); clients refresh metadata and
+  retry, as for any error 3 (section 7). DDIA ch. 5: no read-your-writes guarantee
+  through a cache that lags behind the store.
+- A retry after a lost response can get error 36 for the topic its first try created,
+  so a client that only needs the topic to exist (e.g. the chat app at startup) treats
+  36 as success.
+- *Alt:* Kafka's CreateTopics (KIP-4): a `topics` array, each with replication settings,
+  and a per-topic `error`. Many topics per round trip, but nested errors; we have no
+  replication (P3), and `mk` creates one topic per command.
+
+## 12. Open questions
 
 Answers proposed in the other M0 drafts are noted under each question. None is decided
 until the group records it as a D#.
@@ -219,8 +257,10 @@ until the group records it as a D#.
    and writes etcd; one more API here. c) `mk` writes to etcd directly: no protocol
    change, but `mk` needs etcd access and the key layout.
    **Proposed answer** (`etcd-keys.md` §4): b), a CreateTopic API
-   (`topic:string  partitions:i32` -> `error:i16`) with two new error codes. Not in this
-   file yet: it needs its own section, an `api_key` and error numbers.
+   (`topic:string  partitions:i32` -> `error:i16`). Drafted in section 11 with
+   `api_key` 19 and Kafka's error codes. `etcd-keys.md` §4 asks for two codes, one of
+   them for both a bad name and a bad partition count; Kafka has one for each (17, 37),
+   plus 36 for a topic that already exists.
 
 **Raised while drafting**
 
