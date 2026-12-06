@@ -249,16 +249,20 @@ fn peek_size(at: &[u8]) -> i32 {
 /// decoding into [`Message`]s and no re-encoding. `offset` is outside the CRC,
 /// so no checksum changes. Whatever offsets the producer sent are ignored.
 ///
-/// Returns the number of messages; the partition's next offset is
-/// `base_offset + count`. An empty set returns 0.
+/// Returns where each message sits in `set`, in order: the message in
+/// `ranges[i]` now has offset `base_offset + i`, and `ranges[i].len()` is its
+/// whole size (`12 + size`). The partition's next offset is
+/// `base_offset + ranges.len()`. Storage uses the ranges for its offset index
+/// and per-message size checks without parsing the set a second time. An
+/// empty set returns no ranges.
 ///
 /// All messages are checked before any offset is written, so on error `set`
 /// is unchanged. A producer has no reason to send a partial message, so a
 /// set that ends in one fails with [`DecodeError::PartialMessage`]. Every
 /// error this returns is a corrupt message (see
 /// [`DecodeError::is_corrupt_message`]).
-pub fn assign_offsets(set: &mut [u8], base_offset: i64) -> Result<usize, DecodeError> {
-    let mut starts = Vec::new();
+pub fn assign_offsets(set: &mut [u8], base_offset: i64) -> Result<Vec<Range<usize>>, DecodeError> {
+    let mut ranges = Vec::new();
     let mut pos = 0;
     while pos < set.len() {
         let rest = &set[pos..];
@@ -271,15 +275,16 @@ pub fn assign_offsets(set: &mut [u8], base_offset: i64) -> Result<usize, DecodeE
             return Err(DecodeError::PartialMessage { len: rest.len() });
         };
         check_body(body, size)?;
-        starts.push(pos);
-        pos += LOG_OVERHEAD + len;
+        let end = pos + LOG_OVERHEAD + len;
+        ranges.push(pos..end);
+        pos = end;
     }
     // Offsets are i64 and grow by one per message: overflow would take
     // centuries at any realistic rate, so plain addition is fine.
-    for (offset, &start) in (base_offset..).zip(&starts) {
-        set[start..start + 8].copy_from_slice(&offset.to_be_bytes());
+    for (offset, range) in (base_offset..).zip(&ranges) {
+        set[range.start..range.start + 8].copy_from_slice(&offset.to_be_bytes());
     }
-    Ok(starts.len())
+    Ok(ranges)
 }
 
 #[cfg(test)]
@@ -528,11 +533,30 @@ mod tests {
     #[test]
     fn assign_offsets_numbers_messages_and_keeps_crcs_valid() {
         let mut set = produced_set();
-        assert_eq!(assign_offsets(&mut set, 100), Ok(3));
+        assert_eq!(assign_offsets(&mut set, 100).map(|r| r.len()), Ok(3));
         let got = decode_message_set(Bytes::from(set)).unwrap();
         let offsets: Vec<i64> = got.iter().map(|m| m.offset).collect();
         assert_eq!(offsets, [100, 101, 102]);
         assert_eq!(got[1].key.as_deref(), Some(&b"k"[..]));
+    }
+
+    #[test]
+    fn assign_offsets_returns_each_message_range_in_order() {
+        let mut set = produced_set();
+        let first = msg(0, None, Some(b"one")).encoded_len();
+        let second = msg(0, Some(b"k"), Some(b"two")).encoded_len();
+        let ranges = assign_offsets(&mut set, 100).unwrap();
+        assert_eq!(
+            ranges,
+            [0..first, first..first + second, first + second..set.len()]
+        );
+        for (offset, range) in (100i64..).zip(&ranges) {
+            // Each range is one whole message: decoding it alone gives the
+            // stamped offset and uses up every byte.
+            let mut one = Bytes::copy_from_slice(&set[range.clone()]);
+            assert_eq!(Message::decode(&mut one).map(|m| m.offset), Ok(offset));
+            assert!(one.is_empty());
+        }
     }
 
     #[test]
@@ -544,8 +568,8 @@ mod tests {
     }
 
     #[test]
-    fn assign_offsets_on_empty_set_is_zero() {
-        assert_eq!(assign_offsets(&mut [], 9), Ok(0));
+    fn assign_offsets_on_empty_set_returns_no_ranges() {
+        assert_eq!(assign_offsets(&mut [], 9), Ok(vec![]));
     }
 
     #[test]
@@ -576,7 +600,10 @@ mod tests {
             assert!(err.is_corrupt_message());
         }
         let mut whole_two = full[..second_end].to_vec();
-        assert_eq!(assign_offsets(&mut whole_two, 0), Ok(2));
+        assert_eq!(
+            assign_offsets(&mut whole_two, 0),
+            Ok(vec![0..first_end, first_end..second_end])
+        );
     }
 
     #[test]
