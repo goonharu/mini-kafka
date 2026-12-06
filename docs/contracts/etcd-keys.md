@@ -31,7 +31,7 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 
 | Key | Value | Lease | Written by |
 |---|---|---|---|
-| `/mk/brokers/<broker_id>` | `host:port` | broker's | the broker (§3) |
+| `/mk/brokers/<broker_id>` | advertised `host:port` | broker's | the broker (§3) |
 | `/mk/topics/<topic>/partitions/<p>` | broker id | none | topic creation (§4) |
 | `/mk/groups/<group>/members/<consumer_id>` | subscribed topics, comma-separated | member's | the consumer (§5) |
 | `/mk/groups/<group>/owners/<topic>/<p>` | consumer id | owner's member lease | the owning consumer (§6) |
@@ -67,7 +67,7 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 ## 3. Broker registry
 
 ```
-/mk/brokers/<broker_id>  ->  host:port        (on the broker's lease)
+/mk/brokers/<broker_id>  ->  advertised host:port   (on the broker's lease)
 ```
 
 - At startup a broker grants a lease (TTL **10 s**), then writes its key in a transaction
@@ -79,10 +79,17 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 - **Track 1 requirement (broker side):** the broker keeps the lease alive every TTL/3.
   If keep-alive fails, it stops serving Produce and Fetch and registers again with a
   new lease.
+- **Track 1 requirement (broker side):** on clean shutdown the broker revokes its lease,
+  as consumers do (§5). Its key goes at once, so a clean restart registers immediately
+  instead of waiting up to one TTL with its partitions at `leader = -1`.
 - A crashed broker's key disappears within one TTL. The Metadata API (protocol §7)
   reports a partition's `leader` as its placed broker (§4) if that broker's key exists,
   else `-1`.
 - The value holds `host:port` because the Metadata response carries both (protocol §7).
+  It is the **advertised** address, a broker setting (`advertised_addr`), not the bind
+  address: a broker in Compose binds `0.0.0.0:9092`, which no other machine can use, and
+  on the Phase 2 laptops (P5) it must be the laptop's LAN IP (Kafka's
+  `advertised.listeners`). **Track 1 requirement** (setting); deploy (Track 3) sets it.
 - *Alt:* no lease; the broker rewrites a heartbeat timestamp, and readers treat stale
   timestamps as dead. Works without leases, but every reader needs synced clocks and its
   own timeout rule; the lease puts that rule in one place (etcd).
