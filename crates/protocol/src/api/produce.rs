@@ -131,7 +131,10 @@ mod tests {
         assert_eq!(got, req);
         assert!(buf.is_empty());
 
-        assert_eq!(assign_offsets(&mut got.message_set, 40), Ok(1));
+        let set_len = got.message_set.len();
+        let ranges = assign_offsets(&mut got.message_set, 40).unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..set_len);
         let stored = decode_message_set(got.message_set.freeze()).unwrap();
         assert_eq!(stored[0].offset, 40);
     }
