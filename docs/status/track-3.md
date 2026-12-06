@@ -7,7 +7,7 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M0 done (D1–D14 on main). M1 protocol codec: in review.
+M0 done (D1–D14 on main). M1 protocol codec and producer: in review.
 
 ## Done on main
 - nothing yet (scaffold only)
@@ -22,13 +22,14 @@ M0 done (D1–D14 on main). M1 protocol codec: in review.
   (sendfile path) and `CreateTopicRequest::validate` (CreateTopic checks).
   M0 code changes done: magic 1 (D2) and lowercase-only topic names (D9).
   Unknown versions close the connection and Metadata leaves out missing topics (D1).
-- client contract draft, producer half (`docs/contracts/client.md`, branch `docs/client`);
-  consumer and group sections are for Track 2 to add.
-- producer in `crates/client/src/producer/` (branch `feat/client-producer`, not on main),
-  built against that draft: batching, key-hash partitioning, at-least-once retries,
-  tested end to end against a fake broker. Its connection, metadata and error types are
-  private copies until the shared `conn.rs` / `metadata.rs` / `error.rs` are decided;
-  `lib.rs` only declares the module.
+- client contract draft, producer half (`docs/contracts/client.md`, #5, branch `docs/client`).
+  On Wednesday Track 2's consumer API moves in from `etcd-keys.md` §8 and the draft
+  moves to decided (PLAN §6).
+- producer in `crates/client/src/producer/` (#6, branch `feat/client-producer`): batching,
+  key-hash partitioning (CRC32 mod partition count, D7), at-least-once retries, tested
+  end to end against a fake broker. Its connection, metadata and error code are still
+  private copies; by Monday noon they move into the shared `conn.rs` / `metadata.rs` /
+  `error.rs` (D7) for Track 2's fetch loop (PLAN Mon).
 
 ## Ready for other tracks to use
 - nothing yet. Once #3 and #4 merge (PLAN §4 steps 2–3): `mk-protocol`, including
