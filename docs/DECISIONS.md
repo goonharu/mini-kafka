@@ -194,7 +194,21 @@ the draft is updated to match (see `docs/PLAN.md`).
 
 ## Working agreements (2026-12-06)
 
-### W5: Reviews and syncs
-- A PR is reviewed by its track's reviewer **within 24 hours**.
-- A short sync **twice a week** (~15 min): each member reads out their status file.
-- Dates for M1, M2 and integration: see `docs/PLAN.md`.
+### W5: Reviews and syncs (until the 2026-12-09 deadline)
+- A PR is reviewed by its track's reviewer **within 4 hours** (awake hours).
+- A short sync **every evening** (~15 min): each member reads out their status file.
+- Schedule: see `docs/PLAN.md`.
+
+### W6: Scope for the 2026-12-09 deadline
+The whole project is due **Wednesday 2026-12-09**. Scope is cut to one working path
+that shows the paper's ideas end to end.
+- **Must:** protocol codec, producer, `mk` CLI (produce, topics, consume), storage,
+  broker (Produce, Fetch with long-poll, ListOffsets, Metadata, CreateTopic, etcd
+  registration), consumer groups with Algorithm 1 and guarded commits, one group app
+  (`apps/stats`), Docker Compose with 3 brokers + etcd.
+- **Stretch (only after the must list works):** chat TUI on assign mode, fsync timer
+  (D8), sendfile (reads copy until then), minimal log reopen after a broker restart,
+  Phase 2 on laptops.
+- **Cut:** gateway and web page, archiver, retention, full crash recovery, benchmarks.
+- Contract docs (`docs/contracts/`) are updated from draft to decided **last**; until then
+  DECISIONS.md wins wherever they disagree.

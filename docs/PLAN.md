@@ -1,83 +1,82 @@
-# Plan after M0: Mini Kafka
+# Plan to the 2026-12-09 deadline: Mini Kafka
 
 Updated: 2026-12-06 · Agreed by: Aung Htin Kyaw, Arthur Pasomthong, Hardik Vijay
 
-This is the shared plan every member and every agent follows after M0. It says what
-happens next, in which order, and who does it. Decisions themselves live in
-`docs/DECISIONS.md` (D1–D14, W5); this file only schedules them. It changes only by
-group agreement, through a docs PR.
+The whole project is due **Wednesday 2026-12-09**. This is the 3-day plan every member
+and every agent follows. Decisions live in `docs/DECISIONS.md` (D1–D14); the scope cut
+is **W6** and the review/sync rules are **W5**. This file only schedules them and
+changes only by group agreement, through a docs PR.
 
-**For agents:** read this file and the three status files before every step. Do not start
-work whose "Needs" column is not merged on `main` yet. If this plan and the code or a
-contract disagree, stop and ask your member.
+**For agents:** read this file and the three status files before every step.
+- Build only what is on the **must** list (W6) unless your member says the must list is
+  done. Never start a **cut** item.
+- Do not start work whose "Needs" is not merged on `main` yet; code against a stub and say
+  so in your status file.
+- If this plan and the code or a contract disagree, DECISIONS.md wins; if still unclear,
+  stop and ask your member.
 
 ---
 
-## 1. Contract updates: draft → decided
+## 1. The goal: one working path
 
-Each owner updates their contract to match the decisions, sets its status line to
-**decided (M0, 2026-12-06)**, and removes the open questions the decisions answered.
+The demo the must list adds up to, in Docker Compose (3 brokers + etcd):
 
-| Owner | Contract (PR) | Changes |
-|---|---|---|
-| Arthur | `protocol.md` (#3) | magic = 1 (D2); §6: a response may exceed `max_bytes` because at least one whole message is returned (D5); topic names lowercase (D9); `assign_offsets` returns start positions (D4); CreateTopic as in D11 |
-| Arthur + Hardik | `client.md` (#5) | Apply D7; move the consumer API from `etcd-keys.md` §8 into `client.md` (D14) |
-| Goon | `storage.md` (#8) | §11: `data_dir` is an argument to `LogManager::open`; resolve §13 with D4, D5, D6, D8, D9 (lowercase), D12 (pinned) |
-| Hardik | `etcd-keys.md` (#12) | §3: keep serving on lease loss (D12); topic names lowercase (D9); §8 moves to `client.md` |
+1. `mk topics create chat --partitions 6` → partitions placed over the 3 brokers (D11).
+2. `mk produce --topic chat --key <room>` → messages stored on the partition's broker (D4).
+3. Two or three `apps/stats` instances in one group split the partitions (Algorithm 1, D13)
+   and print per-room counts and lag (D3).
+4. Kill one stats instance → the others rebalance and carry on from the committed offsets.
+5. `mk consume --topic chat` (assign mode, D14) shows every message as it arrives (long-poll).
 
-## 2. Code changes from M0
+## 2. Day by day
 
-| Owner | Where | Change | Needs |
+| Day | Track 1: Goon (broker and storage) | Track 2: Hardik (groups and consumer) | Track 3: Arthur (protocol, producer, deploy) |
 |---|---|---|---|
-| Arthur | `mk-protocol` (#4) | `MAGIC = 1`; `assign_offsets` returns start positions; CreateTopic request/response and errors 17, 36, 37; lowercase topic-name check | #3 updated |
-| Goon | `mk-storage` (#9–#11) | `validate_topic_name` → lowercase (D9) | — |
-| Goon | `mk-storage` | Replace the test offset stamper with `mk_protocol::assign_offsets`, using its start positions; drop `message_bounds` | #4 merged |
+| **Sun 6 (tonight)** | Approve and merge this PR · `validate_topic_name` → lowercase (D9) · review #3, #4 | Approve this PR · start group membership on leases and the one-revision watch (D13), against a local etcd, no broker needed | Approve this PR · apply the M0 code changes to #4: `MAGIC = 1`, `assign_offsets` returns start positions, CreateTopic codec, lowercase topic check |
+| **Mon 7** | Merge #3 → #4 → #8 → #9 → #10/#11 · swap the test stamper for `assign_offsets` · **broker:** TCP server, Produce, Fetch, ListOffsets on storage · etcd registration (D12) · Metadata from etcd · CreateTopic (D11) · placement checks (errors 3, 6) | Merge #12 · **Algorithm 1** and ownership transactions (D13) · consumer fetch loop and assign mode (D14), tested against Arthur's fake broker | Merge #5 → #6 → #7 · `mk topics create` on CreateTopic · **Docker Compose:** 3 brokers + etcd, `advertised_addr`, a `chat` topic |
+| **Tue 8** | **Integration by midday** (section 3) · long-poll Fetch on the notifier · fix what integration finds | Guarded commits (D13) · **`apps/stats`:** per-room counts and lag, run as a group | `mk consume` (assign mode) once the consumer lands · help integration · stretch: chat TUI |
+| **Wed 9** | **Feature freeze at noon** · demo rehearsal · README run instructions · contract docs → decided | Same | Same |
 
-## 3. Merge order
+**Evening syncs (W5):** each day ~15 min, everyone reads out their status file and says
+what blocks them.
+
+## 3. Integration checkpoint: Tuesday midday
+
+The section 1 path works end to end in Docker Compose. If it does not by Tuesday evening,
+everyone stops their own track and works on whatever blocks it. No stretch item starts
+before this passes.
+
+## 4. Merge order
 
 Each PR is rebased on `main` after the one before it merges. The track's reviewer
-approves and merges; nobody merges their own PR.
+approves and merges within 4 hours (W5); nobody merges their own PR.
 
 | Step | PR | What | Reviewer |
 |---|---|---|---|
-| 1 | this PR | D1–D14, W5, this plan | Arthur + Hardik |
-| 2 | #3 | protocol contract (decided) | Goon |
-| 3 | #4 | protocol codec | Goon |
-| 4 | #8 | storage contract (decided) | Hardik |
+| 1 | this PR | D1–D14, W5, W6, this plan | Arthur + Hardik |
+| 2 | #3 | protocol contract (still draft is fine; DECISIONS.md wins) | Goon |
+| 3 | #4 | protocol codec with the M0 changes | Goon |
+| 4 | #8 | storage contract (draft) | Hardik |
 | 5 | #9, then #10 and #11 | storage M1, LogManager, notifier | Hardik |
-| 6 | #12 | etcd contract (decided) | Arthur |
-| 7 | #5 | client contract (decided, with consumer API) | Goon + Hardik |
+| 6 | #12 | etcd contract (draft) | Arthur |
+| 7 | #5 | client contract (draft) | Goon + Hardik |
 | 8 | #6 | producer | Goon |
 | 9 | #7 | `mk` CLI | Goon |
 
-## 4. Next milestones per track
+## 5. Stretch, in order (only after section 3 passes)
 
-| Track | Next | Needs | Then |
-|---|---|---|---|
-| 1. Broker & Storage (Goon) | **M2 broker:** TCP server and framing; Produce, Fetch, ListOffsets on storage; Metadata from etcd; CreateTopic (D11); etcd registration with lease and `advertised_addr` (D12); placement checks returning errors 3 and 6 | #4, #9 merged | **M3:** sendfile (Linux and macOS), long-poll on the notifier, retention, crash recovery, fsync timer (D8) |
-| 2. Coordination & Groups (Hardik) | **M1:** group membership on leases, watches from one revision (D13) | #12 merged | **M2:** Algorithm 1 and ownership transactions · **M3:** consumer client, guarded commits, assign mode (D14) · **M4:** stats, archiver |
-| 3. Producer, Chat & Deploy (Arthur) | M1/M2 are built (#4, #6, #7). Apply the M0 code changes, then **M3:** Docker Compose with 3 brokers + etcd and `advertised_addr` | #4 merged | **M4:** chat TUI and gateway on assign mode, web page; `mk consume` once the consumer lands |
+1. Chat TUI on assign mode (Arthur)
+2. fsync timer, D8 (Goon)
+3. Minimal log reopen, so a broker can restart with its data (Goon). Until then a broker
+   restart needs a fresh data directory; the demo kills a **consumer**, not a broker.
+4. sendfile on Linux and macOS (Goon)
+5. Phase 2 on laptops, using `advertised_addr` (Arthur)
 
-**Integration checkpoint (Phase 1):** in Docker Compose, `mk produce` → broker → stored
-→ read back by a consumer group (archiver or stats), with a rebalance shown by killing one
-consumer.
+Cut for this deadline (W6): gateway and web page, archiver, retention, full crash
+recovery, benchmarks.
 
-**Fallback if Track 3 falls behind:** the gateway and web page move to whoever is free
-first (Track 1 has no M4).
+## 6. Last thing on Wednesday
 
-## 5. Dates
-
-| Item | Target |
-|---|---|
-| Final deadline | TBD |
-| All M0 PRs merged (section 3) | TBD |
-| Track 1 M2 · Track 2 M1 · Track 3 M3 | TBD |
-| Integration checkpoint (Phase 1) | TBD |
-| Phase 2 (laptops on LAN) | TBD |
-
-## 6. Working agreements
-
-- Reviews within 24 hours; a short sync twice a week (W5).
-- Every agent follows `docs/AGENTS.md`; every PR updates its track's status file.
-- New design questions go to the owner (inside a track) or the group (contracts), and
-  end up as a new D# in `docs/DECISIONS.md`.
+Each owner updates their contract in `docs/contracts/` from draft to decided, to match
+DECISIONS.md: Arthur `protocol.md` and `client.md` (with Hardik's consumer API moved in
+from `etcd-keys.md` §8), Goon `storage.md`, Hardik `etcd-keys.md`.
