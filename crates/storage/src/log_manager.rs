@@ -23,14 +23,14 @@ use crate::stamp::OffsetStamper;
 /// Longest allowed topic name, in bytes (storage.md §13, open question 6).
 pub const MAX_TOPIC_NAME_LEN: usize = 200;
 
-/// **M0 open question S3** (topic name charset, storage.md §13 question 6).
+/// Checks a topic name against D9: 1 to 200 characters from lowercase
+/// `[a-z0-9._-]`, and not `.` or `..`.
 ///
-/// Proposed rule: 1 to 200 characters from `[A-Za-z0-9._-]`, and not `.` or
-/// `..`. This keeps `<topic>-<partition>` a single, safe path component on
-/// Linux and macOS: no `/`, no NUL, no way out of `data_dir`. A `-` inside a
-/// topic is fine because the directory name is split on the *last* `-`.
-///
-/// Only this function changes when the group decides.
+/// This keeps `<topic>-<partition>` a single, safe path component on Linux
+/// and macOS: no `/`, no NUL, no way out of `data_dir`. Lowercase only, so
+/// `Chat` and `chat` can never collide on a case-insensitive disk (macOS).
+/// A `-` inside a topic is fine because the directory name is split on the
+/// *last* `-`.
 pub fn validate_topic_name(topic: &str) -> Result<()> {
     let fail = |why: &str| Err(StorageError::InvalidName(format!("topic {topic:?}: {why}")));
     if topic.is_empty() {
@@ -44,9 +44,9 @@ pub fn validate_topic_name(topic: &str) -> Result<()> {
     }
     if !topic
         .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
     {
-        return fail("only A-Z, a-z, 0-9, '.', '_' and '-' are allowed");
+        return fail("only a-z, 0-9, '.', '_' and '-' are allowed");
     }
     Ok(())
 }
@@ -250,6 +250,9 @@ mod tests {
             "a b",
             "caf\u{e9}",
             "a\0b",
+            "Chat",
+            "CHAT",
+            "chat.V2",
             &long,
         ] {
             let err = mgr.get_or_create(topic, 0).unwrap_err();
@@ -263,7 +266,7 @@ mod tests {
     #[test]
     fn valid_topic_names() {
         let longest = "a".repeat(MAX_TOPIC_NAME_LEN);
-        for topic in ["chat", "Chat.v2", "a_b-c", "-", "...", "0", &longest] {
+        for topic in ["chat", "chat.v2", "a_b-c", "-", "...", "0", &longest] {
             validate_topic_name(topic).unwrap();
         }
     }
@@ -288,6 +291,7 @@ mod tests {
             "chat-x",
             "chat-+3",
             "a b-0",
+            "Chat-0",
             "c-99999999999",
         ] {
             assert_eq!(parse_partition_dir_name(name), None, "{name}");

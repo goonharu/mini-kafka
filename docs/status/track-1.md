@@ -1,5 +1,5 @@
 # Track 1: Broker & Storage
-Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-06
+Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-07
 
 Paths: `crates/storage`, `crates/broker`
 
@@ -7,7 +7,7 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M0 (contracts, together): in progress
+M0 (contracts, together): decided and merged (#13, D1-D14)
 M1 (segment files + offset index): built early against the storage draft, in review
 
 ## Done on main
@@ -28,8 +28,8 @@ M1 (segment files + offset index): built early against the storage draft, in rev
     and #8).
 - `LogManager` on branch `feat/storage-log-manager` (stacked on `feat/storage-segments`):
   one per broker, `data_dir/<topic>-<partition>/`, `get`, `get_or_create`, topic-name
-  check in `validate_topic_name` (M0 question S3). Refuses an existing data dir until
-  crash recovery (M3).
+  check in `validate_topic_name`, now lowercase `[a-z0-9._-]`, 1-200 chars, not `.`/`..`
+  (D9). `main` merged in. Refuses an existing data dir until crash recovery (M3).
 - M3 follow-ups (noted, not fixed yet):
   - Produce parses every set twice (stamper, then `message_bounds`): once the real
     `assign_offsets` is in, have the stamper return the message bounds.
