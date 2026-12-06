@@ -212,17 +212,28 @@ Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2
   `/mk/groups/<G>/owners/<topic>/<p>` is **attached to this consumer's lease** (etcd
   compare on the key's lease). If it fails, C no longer owns the partition: the commit is
   dropped, `commit` returns `NotOwner`, and C rebalances.
+- **One `commit()` = one transaction** for all partitions it covers: one lease compare
+  and one put per partition, so `NotOwner` is all-or-nothing. At most **128 partitions**
+  per commit, etcd's default `--max-txn-ops`.
+  *Alt:* one transaction per partition (or several transactions for more than 128): no
+  size limit, but a commit can then half-succeed, and the caller must work out which
+  partitions were stored.
 - The lease compare and the per-process consumer id (§5) together stop a stale instance
   from committing over the new owner. That instance's lease is gone, or it is a
   different lease.
-- **Assumption:** `etcd-client` exposes etcd's transaction compare on a key's lease
-  (`LEASE` compare target). Verify in M1, before the guarded commit is built on it.
+- The lease compare is verified by Arthur in the #12 review (etcd-client 0.21.1,
+  `Compare::lease(key, CompareOp, lease_id)`).
 - A missing offset key means "never committed": the consumer applies its reset policy (§8).
 - *Alt:* plain put without a guard. At-least-once tolerates it, because the new owner
   re-reads from wherever the offset ended up. But a slow stale consumer can move the
   offset **backwards** (duplicates) or **forwards** past messages nobody processed (loss).
 
 ## 8. Consumer API (to merge into client.md)
+
+This section moves into `client.md` with the D# PR (client.md §1 already leaves
+`consumer/` and `group/` to Track 2).
+
+**Group mode** (§5–§7):
 
 ```rust
 let consumer = Consumer::connect(ConsumerConfig {
@@ -241,6 +252,26 @@ loop {
 consumer.close().await?;                    // release owners, revoke lease; no commit
 ```
 
+**Assign mode** (no group, no etcd, no commits):
+
+```rust
+let reader = Consumer::assign(AssignConfig {
+    bootstrap: vec!["localhost:9092".into()],
+    topic: "chat".into(),
+    partitions: vec![],                     // empty = all partitions of the topic
+    start: StartAt::Latest,                 // or StartAt::Earliest
+    ..Default::default()
+}).await?;
+let records = reader.poll().await?;        // same records as group mode; no commit()
+```
+
+- **Chat clients read without a group** (proposed, Kafka's `assign()` vs `subscribe()`):
+  every chat client must see every message, so it reads the partitions it names from a
+  start position, with no etcd access and no commits. It is the group mode's fetch loop
+  without §5–§7. chat-tui and the gateway (Track 3, M4) use it.
+  *Alt:* one group per chat user (`chat-<user>`): no new mode, and a restart resumes
+  where it stopped, but every laptop needs etcd access and `etcd-client`, and offset
+  keys stay in etcd for every user who ever joined (no lease, §7).
 - **Manual commit after processing** (at-least-once, P3): `commit` stores, for each
   partition, last returned offset + 1 (§7). A crash between `poll` and `commit` means
   those records are delivered again.
@@ -250,9 +281,17 @@ consumer.close().await?;                    // release owners, revoke lease; no 
 - **`close` does not commit.** It releases the owner keys and revokes the lease. A
   caller that wants its last poll kept calls `commit()` before `close()`; otherwise
   those records are delivered again to the next owner.
-- **Fetching:** one Fetch per owned partition, sent to its leader from the shared
-  `Cluster` (client.md §3), on connections separate from any producer (client.md §2).
-  The consumer handles the partial tail (protocol §6) and checks every message's CRC end
+- **Fetching** (both modes): one Fetch per owned or assigned partition, sent to its
+  leader from the shared `Cluster` (client.md §3), on connections separate from any
+  producer (client.md §2).
+- **Answers protocol Q5 (head-of-line blocking).** Proposed: **one fetch connection per
+  owned or assigned partition**, so a long-poll Fetch never waits behind another partition's
+  (client.md §2 allows one request in flight per connection). It only needs a dedicated
+  `Connection` opened per partition to the leader's address; `conn.rs` does not change.
+  *Alt:* one shared connection per broker, with fetches queuing: fewer sockets, but each
+  partition's fetch can wait up to `max_wait_ms` behind every other partition on that
+  broker.
+- **Decoding** (both modes): the consumer handles the partial tail (protocol §6) and checks every message's CRC end
   to end (storage.md §4). It accepts a Fetch response larger than `fetch_max_bytes`:
   the broker always returns at least one whole message (KIP-74, protocol §6), up to
   the broker's max message size.
@@ -263,6 +302,8 @@ consumer.close().await?;                    // release owners, revoke lease; no 
 - **During a rebalance** `poll` waits. Records already buffered from partitions C no
   longer owns are dropped, because their new owner re-reads them from the committed
   offset.
+
+`ConsumerConfig` (group mode):
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -277,6 +318,15 @@ consumer.close().await?;                    // release owners, revoke lease; no 
 | `fetch_max_wait` | 500 ms | Fetch `max_wait_ms` |
 | `fetch_min_bytes` | 1 | Fetch `min_bytes` |
 
+`AssignConfig` (assign mode): `bootstrap`, `client_id` and the three `fetch_*` fields as
+above, plus:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `topic` | (required) | topic to read |
+| `partitions` | empty = all | partitions to read |
+| `start` | `Latest` | `Earliest` or `Latest`; also used after error 1 |
+
 **New `ClientError` variants** (shared `error.rs`, contract change request):
 
 | Variant | Meaning | Retriable |
@@ -288,10 +338,12 @@ consumer.close().await?;                    // release owners, revoke lease; no 
 
 ## 9. Open questions
 
-1. **`etcd-client` in the shared `mk-client` crate** (shared-crate decision). The consumer
-   needs `etcd-client`, but the producer-only CLI, chat TUI and gateway do not.
-   Proposed: a Cargo feature (e.g. `group`) in `mk-client` that gates the consumer and
-   group modules, so producer-only builds skip `etcd-client`.
+1. **`etcd-client` in the shared `mk-client` crate** (shared-crate decision). Group mode
+   needs `etcd-client`, but the CLI, chat TUI and gateway do not (they produce, or read
+   in assign mode, §8).
+   Proposed: a Cargo feature (e.g. `group`) in `mk-client` that gates **only the `group/`
+   module**. The consumer fetch loop (`consumer/`, including assign mode) is in every
+   build, so builds without the feature skip `etcd-client` and can still read.
    *Alt:* a separate `mk-group` crate that depends on `mk-client`. The split is clean,
    but it adds one more crate to the workspace (W2), and the consumer then has to use
    `mk-client`'s shared modules from outside the crate.
