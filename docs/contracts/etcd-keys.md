@@ -40,13 +40,15 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 - **Root `/mk/`**, so one etcd can be shared with other tools without collisions.
 - **Names** (topic, group, consumer id) use `[A-Za-z0-9._-]` only. They can never contain
   `/`, so every key splits cleanly.
-- **Answers storage Q6 (topic name charset).** Proposed: topics, groups and `client_id`
-  use `[A-Za-z0-9._-]`, **at most 200 characters**. The limit comes from the storage
-  directory name `<topic>-<partition>` (storage.md §2): 200 + `-` + at most 10 digits
-  (`i32`) = 211 bytes, under ext4's 255-byte `NAME_MAX`. The consumer id (`client_id` +
-  `-` + 16 hex digits, §5) is only used in etcd keys, never as a file name. The names
+- **Answers storage Q6 (topic name charset).** Proposed: topics, groups and a consumer's
+  `client_id` use `[A-Za-z0-9._-]`, **1 to 200 characters** (never empty). Producers may
+  send any `client_id` in the request header; the rule applies only where a name goes
+  into a key or a directory. The limit comes from the storage directory name
+  `<topic>-<partition>` (storage.md §2): 200 + `-` + at most 10 digits (`i32`) =
+  211 bytes, under ext4's 255-byte `NAME_MAX`. The consumer id (`client_id` + `-` +
+  16 hex digits, §5) is only used in etcd keys, never as a file name. The names
   `.` and `..` are rejected, matching storage's `validate_topic_name` (#10) and the rule
-  planned for protocol §11. Topic names are checked by the broker at CreateTopic (§4);
+  in protocol §11 (#3). Topic names are checked by the broker at CreateTopic (§4);
   `mk-client` checks every name before it builds a key and returns `InvalidName` (§8).
   Whether names that differ only in case (`Chat`, `chat`) collide depends on the deploy
   setup (Docker named volume: case-sensitive; macOS bind mount: usually not), to be
@@ -108,12 +110,19 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 - A topic is created in **one transaction**: it succeeds only if
   `/mk/topics/<topic>/partitions/0` does not exist, and then writes all partition keys.
   Every topic has partition 0, so this stops two creators from creating the same topic
-  twice. Partitions are placed round-robin over the brokers alive at creation time.
+  twice. A topic has **1 to 128 partitions**: the transaction writes one key per
+  partition, and etcd's default `--max-txn-ops` is 128.
+- Partitions are placed round-robin over the brokers alive at creation time, **starting
+  at a random broker** (as Kafka does), so 1-partition topics do not all land on the
+  same broker.
 - **Answers storage Q4 (leadership moves without replication).** Proposed: (a)
   **pinned**. Placement is static after creation: a partition stays on its broker, and is
   unavailable (`leader = -1`, §3) while that broker is down. No data is lost, offsets
   never jump, and the archiver's history stays complete. Producers and consumers retry
-  on error 6 / `leader = -1` until the broker is back. No replication (P3).
+  on error 6 / `leader = -1` within the client's retry budget (client.md §8; Track 3 is
+  looking at a time budget, Kafka KIP-91). A broker that leaves for good (e.g. a laptop)
+  keeps its partitions at `leader = -1`; accepted for the demo, to be noted in the D#.
+  No replication (P3).
   *Alt:* (b) a new broker takes over at the old `high_watermark` stored in etcd. The
   partition stays writable, but it needs a new key (e.g. `/mk/topics/<topic>/hwm/<p>`)
   and something that moves leaders. The stored value is either stale (written on a
@@ -122,10 +131,10 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 - **Answers protocol Q4 (topic creation).** Proposed: (b) a **CreateTopic API**
   (`topic:string  partitions:i32` → `error:i16`). The broker that receives it checks
   the name (§2) and the partition count, places partitions round-robin over live brokers
-  (§3) and runs the creation transaction above. It adds two error codes for "topic
-  already exists" and "invalid topic / partition count" (Kafka numbering, to be fixed in
-  protocol.md). Only brokers write `/mk/topics/`, and producer-only clients stay
-  etcd-free (client.md §3, §9 below). (a) Auto-create on first produce is rejected:
+  (§3) and runs the creation transaction above. It adds three error codes, with Kafka's
+  numbers, as drafted in protocol §11 (#3): **17** bad topic name, **37** partition count
+  outside 1–128, **36** topic already exists. Only brokers write `/mk/topics/`, and
+  producer-only clients stay etcd-free (client.md §3, §9 below). (a) Auto-create on first produce is rejected:
   a typo creates a topic, and the partition count is a broker default.
   *Alt:* (c) `mk` runs the creation transaction against etcd itself: no protocol change,
   but `mk` then needs `etcd-client` and the key layout, which breaks client.md §3 and the
@@ -311,7 +320,7 @@ let records = reader.poll().await?;        // same records as group mode; no com
 | `etcd_endpoints` | (required) | etcd addresses, for group keys only |
 | `group` | (required) | consumer group name |
 | `topics` | (required) | subscribed topics |
-| `client_id` | `"mk-consumer"` | request header + consumer id prefix (§5) |
+| `client_id` | `"mk-consumer"` | request header + consumer id prefix (§5); §2 charset |
 | `session_ttl` | 10 s | member lease TTL |
 | `auto_offset_reset` | `Earliest` | where to start without a valid committed offset |
 | `fetch_max_bytes` | 1 MiB | Fetch `max_bytes` per partition |
