@@ -145,6 +145,11 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
   within one TTL. The rest of the group then rebalances.
 - On clean shutdown the consumer revokes its lease, so the group rebalances at once
   instead of waiting for the TTL.
+- **If keep-alive fails**, the consumer must assume its lease, member key and owner keys
+  are gone: it stops fetching, drops every buffered record, and rejoins with a new lease
+  (a new member, then a rebalance, §6). Otherwise a consumer cut off from etcd keeps
+  delivering records from partitions that already have a new owner; the guarded commit
+  (§7) stops its commits, but not its deliveries.
 - *Alt:* no lease; members write heartbeat timestamps and a sweeper deletes stale ones.
   Same clock and timeout problems as §3 alt, plus a sweeper process to run.
 
@@ -156,21 +161,29 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 
 Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2011):
 
-1. **Trigger:** C watches `/mk/groups/<G>/members/` and, for each subscribed topic,
-   `/mk/topics/<topic>/partitions/`. Any change starts a rebalance. A broker going down
-   does not change the set of partitions, because placement is static (§4).
+1. **Read, then watch from the same revision:** C reads `/mk/groups/<G>/members/` and,
+   for each subscribed topic, `/mk/topics/<topic>/partitions/` in **one transaction**, so
+   both come from one etcd revision R. It then watches all of those prefixes starting at
+   R+1 (`WatchOptions::with_start_revision`). A member that joins between the read and
+   the watch is still seen. Any watch event starts a rebalance, which repeats this step.
+   A broker going down does not change the set of partitions, because placement is
+   static (§4).
 2. **Release:** C stops fetching and deletes its own owner keys. It does **not**
    commit: only offsets already written by `commit()` (§7, §8) count. Records polled
    but not committed are delivered again to the next owner (at-least-once, P3).
-3. **Compute**, per subscribed topic T: P_T = T's partitions sorted numerically;
-   C_T = the members subscribed to T, sorted by consumer id. With
+3. **Compute** from the revision-R read (step 1), per subscribed topic T: P_T = T's
+   partitions sorted numerically; C_T = the members subscribed to T, sorted by
+   consumer id. With
    `N = |P_T| / |C_T|` and `R = |P_T| mod |C_T|`, the consumer at index `i` in C_T takes
    a consecutive range of N partitions, plus one more if `i < R`.
 4. **Claim:** for each partition in its range, C runs a transaction that succeeds only
    if the owner key **does not exist**, and then writes it with C's member lease.
 5. **Conflict:** if any claim fails (a peer has not released yet), C releases everything
-   it claimed (without committing, as in step 2), waits a random 100–500 ms, and retries from step 2. After 10 failed
-   rounds it returns `RebalanceFailed` (§8).
+   it claimed (without committing, as in step 2), waits a random 100–500 ms, and retries
+   from step 2. After 10 failed rounds it **closes first** (releases its owner keys and
+   revokes its lease, as `close` does, §8), then returns `RebalanceFailed`. If it stayed
+   a member, the others would leave its range to it and those partitions would go
+   unread.
 6. **Resume:** C reads the committed offset (§7) of each owned partition and starts
    fetching.
 
