@@ -89,6 +89,112 @@ that track, so at least two members understand every part of the system.
 
 ---
 
-## Architecture
+## Architecture (M0, decided 2026-12-06)
 
-_D1, D2, ... are added during M0 (contracts)._
+All four M0 drafts were reviewed and agreed by the whole group on 2026-12-06.
+Contracts: `docs/contracts/protocol.md` (#3), `client.md` (#5), `storage.md` (#8),
+`etcd-keys.md` (#12). Where a decision below differs from a draft, the decision wins and
+the draft is updated to match (see `docs/PLAN.md`).
+
+### D1: Wire protocol basics
+- **Chosen:** `u32` big-endian length prefix, max frame 16 MiB; Kafka-style `string`,
+  `bytes`, `array`; headers with Kafka's api_key numbers (0 Produce, 1 Fetch, 2 ListOffsets,
+  3 Metadata, 19 CreateTopic); responses in request order per connection; Kafka error code
+  numbers; every API v0, an unknown version closes the connection; Metadata leaves out
+  topics that do not exist.
+- **Why:** Kafka's numbers keep Kafka's docs and tools usable as a reference.
+
+### D2: Message format
+- **Chosen:** Kafka v1 message layout (offset, size, CRC32, magic, attributes, timestamp,
+  key, value) with **magic = 1**. CRC32 (IEEE) covers magic..value; `offset` is outside the
+  CRC. The producer sets the timestamp (CreateTime).
+- **Rejected:** magic 0 (Kafka uses 0 for the layout without a timestamp); broker-set
+  timestamps (would force a CRC recompute on every produce).
+
+### D3: Offsets
+- **Chosen:** logical offsets (0, 1, 2, … per partition). A committed offset is the
+  **next offset to read**.
+- **Rejected:** byte offsets (the 2011 paper): no consecutive numbering, lag not countable in
+  messages, wrong offsets read garbage.
+
+### D4: Stored format and offset stamping
+- **Chosen:** stored format = wire format, so Fetch can sendfile. Storage calls
+  `mk_protocol::assign_offsets` inside `Log::append`, under the partition's writer lock
+  (`mk-storage` depends on `mk-protocol`). `assign_offsets` returns the count **and each
+  message's start position**, so storage indexes without parsing the set twice.
+- **Rejected:** the broker stamping offsets itself (needs the same lock in a worse place).
+
+### D5: Fetch semantics
+- **Chosen:** the broker cuts at `max_bytes` without parsing; the client drops a partial
+  tail. The broker always returns **at least one whole message** (Kafka KIP-74), so a
+  response may exceed `max_bytes`. Long-poll fetches use their own connection; the consumer
+  opens one fetch connection per partition.
+- **Rejected:** client retries with a bigger `max_bytes`; broker trimming to a boundary.
+
+### D6: Size limit
+- **Chosen:** one `max_message_bytes` (1 MiB) from one deploy setting, shared by broker,
+  storage and producer.
+
+### D7: Client crate
+- **Chosen:** one `mk-client` crate: `producer/` (Track 3), `consumer/` and `group/`
+  (Track 2), shared `conn.rs`, `metadata.rs`, `error.rs`. One request in flight per
+  connection; one `ClientError` (`#[non_exhaustive]`, `Clone`); the producer has one request
+  in flight in total; key hash = CRC32 mod partition count; a `group` Cargo feature gates
+  only `group/`, so producer-only tools skip `etcd-client`.
+
+### D8: Durability
+- **Chosen:** an append is visible and acked once it reaches the OS page cache; fsync every
+  1 s, at segment roll and at clean shutdown. A machine crash can lose up to ~1 s of acked
+  messages; a consumer whose committed offset is then past the log end resets and logs a
+  warning.
+- **Rejected:** fsync before every ack (disk latency on every produce); expose only after
+  flush (the paper; up to 1 s extra chat latency).
+
+### D9: Topic names
+- **Chosen:** topic names use **lowercase** `[a-z0-9._-]`, 1 to 200 characters, not `.` or
+  `..`. Group names and consumer ids keep `[A-Za-z0-9._-]`. Checked by the broker at
+  CreateTopic and by `mk-client` before building etcd keys.
+- **Why:** macOS disks are case-insensitive; lowercase-only makes `Chat`/`chat` impossible.
+
+### D10: Coordination through etcd
+- **Chosen:** the key layout in `etcd-keys.md` §2 (root `/mk/`, plain-text values, decimal
+  numbers sorted numerically in code). Consumers use etcd directly for group keys only;
+  partition leaders come from the Metadata API. No group APIs in the protocol.
+
+### D11: Topic creation and placement
+- **Chosen:** a **CreateTopic API** (api_key 19: `topic`, `partitions` → `error`; errors 17,
+  36, 37). The receiving broker validates, places partitions round-robin over live brokers
+  from a random start, and writes all partition keys in one etcd transaction. 1 to 128
+  partitions. Placement never changes after creation.
+- **Rejected:** auto-create on produce; `mk` writing etcd directly.
+
+### D12: Broker registry and failures
+- **Chosen:** brokers register `/mk/brokers/<id>` → advertised `host:port` on a 10 s lease
+  (create-only write, keep-alive every TTL/3, lease revoked on clean shutdown,
+  `advertised_addr` setting). Partitions are **pinned**: while a broker is down its
+  partitions report `leader = -1`. If keep-alive fails, the broker **keeps serving**, logs a
+  warning and re-registers in the background.
+- **Why (keep serving):** with pinned partitions no other broker can take over, so stopping
+  would only turn an etcd hiccup into downtime.
+- **Rejected:** another broker taking over at a stored high watermark; stopping on lease loss.
+
+### D13: Consumer groups
+- **Chosen:** members on a 10 s lease; the paper's Algorithm 1 (read members and partitions
+  at one etcd revision, watch from the next, create-only claims on owner keys, random
+  back-off, give up after 10 rounds). Commits are guarded by a lease compare on the owner
+  key, one transaction per `commit()`.
+- **Rejected:** an elected group leader assigning everything; unguarded commits.
+
+### D14: Consumer API
+- **Chosen:** group mode (`poll`, manual `commit`, `close`) plus an **assign mode** with no
+  group and no etcd, used by chat clients. Reset policy `Earliest` / `Latest`.
+- **Rejected:** one consumer group per chat user.
+
+---
+
+## Working agreements (2026-12-06)
+
+### W5: Reviews and syncs
+- A PR is reviewed by its track's reviewer **within 24 hours**.
+- A short sync **twice a week** (~15 min): each member reads out their status file.
+- Dates for M1, M2 and integration: see `docs/PLAN.md`.
