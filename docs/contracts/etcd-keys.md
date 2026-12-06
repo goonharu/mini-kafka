@@ -44,10 +44,13 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
   use `[A-Za-z0-9._-]`, **at most 200 characters**. The limit comes from the storage
   directory name `<topic>-<partition>` (storage.md §2): 200 + `-` + at most 10 digits
   (`i32`) = 211 bytes, under ext4's 255-byte `NAME_MAX`. The consumer id (`client_id` +
-  `-` + 16 hex digits, §5) is only used in etcd keys, never as a file name. Topic names
-  are checked by the broker at
-  CreateTopic (§4); `mk-client` checks every name before it builds a key and returns
-  `InvalidName` (§8).
+  `-` + 16 hex digits, §5) is only used in etcd keys, never as a file name. The names
+  `.` and `..` are rejected, matching storage's `validate_topic_name` (#10) and the rule
+  planned for protocol §11. Topic names are checked by the broker at CreateTopic (§4);
+  `mk-client` checks every name before it builds a key and returns `InvalidName` (§8).
+  Whether names that differ only in case (`Chat`, `chat`) collide depends on the deploy
+  setup (Docker named volume: case-sensitive; macOS bind mount: usually not), to be
+  settled in Track 3's deploy decision.
   *Alt:* any UTF-8 name, escaped in etcd keys and in directory names: more freedom for
   users, but the escaping must be written and tested twice (etcd keys, storage dirs), and
   `etcdctl` output gets harder to read.
