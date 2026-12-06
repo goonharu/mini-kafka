@@ -205,8 +205,10 @@ response: error:i16
   create the same topic at once, etcd lets exactly one transaction succeed and the other
   client gets error 36 (DDIA ch. 9: compare-and-set on a linearizable store).
 - Checks, in this order, so a bad request never reaches etcd:
-  - `topic` empty, longer than 200 characters, or with a character outside
-    `[A-Za-z0-9._-]` (`etcd-keys.md` §2) -> error 17.
+  - `topic` empty, longer than 200 characters, `.` or `..`, or with a character
+    outside `[A-Za-z0-9._-]` (`etcd-keys.md` §2) -> error 17. Kafka refuses `.` and
+    `..` too, and so does `mk-storage`; other names with dots, such as `chat.v2`, are
+    fine.
   - `partitions` < 1 or > 128 -> error 37. 128 is etcd's default `--max-txn-ops`: the
     transaction writes one key per partition, and etcd refuses a transaction with more
     operations than that.
