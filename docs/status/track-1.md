@@ -19,7 +19,9 @@ M2 (broker): started on branch `feat/broker-server`
   names), #11 (notifier). See those branches' status file for details.
 - Broker on `feat/broker-server` (from `main`):
   - [x] settings (flags with env fallbacks) and `data_dir/broker.id` check
-  - [ ] etcd registration (D12)
+  - [x] etcd registration (D12): `/mk/brokers/<id>` on a 10 s lease, create-only, keep-alive
+    every TTL/3, keeps serving and recovers in the background, lease revoked on
+    SIGTERM/Ctrl-C. etcd tests are `#[ignore]` (need `ETCD_ENDPOINTS`).
   - [ ] TCP accept loop with D1 framing; dispatch stubbed until #4 merges
 
 ## Ready for other tracks to use
@@ -37,6 +39,10 @@ M2 (broker): started on branch `feat/broker-server`
 
   A data dir remembers its broker id in `broker.id`; starting another id on it fails.
   Until log reopen (PLAN §5 stretch 2), a restarted broker needs a fresh data dir.
+- **Build note:** `etcd-client` needs `protoc` at build time. macOS: `brew install
+  protobuf`; Docker build stage (Debian): `apt-get install -y protobuf-compiler`.
+- **Shutdown:** the broker revokes its lease on SIGTERM (`docker stop`) or Ctrl-C, so its
+  key goes at once; a killed broker's key goes within 10 s.
 
 ## Blocked on / needs from others
 - `mk-protocol` codec (#4, Track 3) for broker dispatch; stubbed until it merges.

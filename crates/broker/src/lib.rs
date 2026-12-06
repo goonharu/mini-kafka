@@ -7,6 +7,7 @@
 pub mod broker_id;
 pub mod config;
 pub mod error;
+pub mod registry;
 
 pub use config::{Args, Config};
 pub use error::{BrokerError, Result};

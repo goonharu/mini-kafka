@@ -9,6 +9,16 @@ pub enum BrokerError {
     /// `data_dir/broker.id` belongs to another broker or cannot be read.
     #[error("broker id file: {0}")]
     BrokerIdFile(String),
+    /// Another live registration holds `/mk/brokers/<id>` (D12): a second
+    /// broker with the same id, or an old lease that did not expire in time.
+    #[error("broker id {0} is already registered in etcd")]
+    AlreadyRegistered(i32),
+    /// An etcd request failed.
+    #[error("etcd: {0}")]
+    Etcd(#[from] etcd_client::Error),
+    /// An etcd request did not answer in time.
+    #[error("etcd: {0} timed out")]
+    Timeout(String),
     /// A file-system error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
