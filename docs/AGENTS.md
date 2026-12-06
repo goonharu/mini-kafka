@@ -19,6 +19,7 @@ your private config. If it is still unclear, stop and ask your member.
    @docs/AGENTS.md
    @docs/CONTRIBUTING.md
    @docs/DECISIONS.md
+   @docs/PLAN.md
    @docs/status/track-1.md
    @docs/status/track-2.md
    @docs/status/track-3.md
@@ -53,6 +54,7 @@ your private config. If it is still unclear, stop and ask your member.
 
 1. Make sure you are on an up-to-date branch from `main`.
 2. Read `docs/DECISIONS.md` for what is decided.
+   Read `docs/PLAN.md` for what comes next and what must be merged first.
 3. Read all three `docs/status/track-*.md` files for what the other tracks have
    finished, are working on, and are blocked on.
 
@@ -115,8 +117,8 @@ Progress:   ~NN% of Track <N>
 - **Never:** push to `main`, force-push a shared branch, merge a PR, or delete a branch
   you did not create.
 - **Pull requests:** open one only when your member asks. Include the status-file update
-  in the same PR as the code. The track's reviewer (ownership table) approves; the member
-  merges.
+  in the same PR as the code. The track's reviewer (ownership table) approves **and
+  merges**; nobody merges their own PR. Agents never merge.
 - **`Cargo.lock` conflicts:** take `main`'s version, then run `cargo build` to regenerate.
 
 ## 7. Code standards

@@ -7,28 +7,29 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M0 (contracts, together): in progress
+M0 done (D1–D14 on main). M1 protocol codec and producer: in review.
 
 ## Done on main
 - nothing yet (scaffold only)
 
 ## In progress
-- protocol contract draft (`docs/contracts/protocol.md`, branch `docs/protocol`)
-- `mk-protocol` codec, built against the draft before any D# (branch `feat/protocol-codec`,
-  not on main): every section §1–11 implemented and tested, including CreateTopic (§11,
-  Track 2's request in etcd-keys.md §4), plus broker helpers `assign_offsets` (produce
-  path), `FetchResponse::encode_frame_prefix` (sendfile path) and
-  `CreateTopicRequest::validate` (CreateTopic checks).
-  Where code needed an answer to an open question it takes the draft's proposal:
-  Q8 unknown versions close the connection; Q9 missing topics are left out of Metadata.
-  Waiting on the group's D#s before it can merge.
-- client contract draft, producer half (`docs/contracts/client.md`, branch `docs/client`);
-  consumer and group sections are for Track 2 to add.
-- producer in `crates/client/src/producer/` (branch `feat/client-producer`, not on main),
-  built against that draft: batching, key-hash partitioning, at-least-once retries,
-  tested end to end against a fake broker. Its connection, metadata and error types are
-  private copies until the shared `conn.rs` / `metadata.rs` / `error.rs` are decided;
-  `lib.rs` only declares the module.
+- protocol contract draft (`docs/contracts/protocol.md`, #3, branch `docs/protocol`).
+  Still a draft: it says magic 0 and allows uppercase topic names. DECISIONS.md wins
+  until it moves to decided on Wednesday (W6, PLAN §6).
+- `mk-protocol` codec (#4, branch `feat/protocol-codec`): every contract section §1–11
+  implemented and tested, including CreateTopic (D11), plus broker helpers
+  `assign_offsets` (D4, returns each message's byte range), `FetchResponse::encode_frame_prefix`
+  (sendfile path) and `CreateTopicRequest::validate` (CreateTopic checks).
+  M0 code changes done: magic 1 (D2) and lowercase-only topic names (D9).
+  Unknown versions close the connection and Metadata leaves out missing topics (D1).
+- client contract draft, producer half (`docs/contracts/client.md`, #5, branch `docs/client`).
+  On Wednesday Track 2's consumer API moves in from `etcd-keys.md` §8 and the draft
+  moves to decided (PLAN §6).
+- producer in `crates/client/src/producer/` (#6, branch `feat/client-producer`): batching,
+  key-hash partitioning (CRC32 mod partition count, D7), at-least-once retries, tested
+  end to end against a fake broker. Its connection, metadata and error code are still
+  private copies; by Monday noon they move into the shared `conn.rs` / `metadata.rs` /
+  `error.rs` (D7) for Track 2's fetch loop (PLAN Mon).
 - `mk` CLI (branch `feat/cli-commands`, not on main): `mk create` (`--partitions`,
   `--if-not-exists`), `mk produce` (stdin lines, `--key`, `--key-separator`,
   `--partition`, `-v`), `mk topics`, `mk offsets`; bootstrap from `-b` or `MK_BOOTSTRAP`.
@@ -36,10 +37,11 @@ M0 (contracts, together): in progress
   `mk consume` waits for Track 2's consumer.
 
 ## Ready for other tracks to use
-- nothing yet
+- nothing yet. Once #3 and #4 merge (PLAN §4 steps 2–3): `mk-protocol`, including
+  `assign_offsets` for storage and `CreateTopicRequest::validate` for the broker.
 
 ## Blocked on / needs from others
-- M0 contracts (wire messages, storage API, client API, etcd keys)
+- #3 and #4: Goon's review and merge (PLAN Mon). Track 1's broker waits on #4.
 
 ## Contract change requests
 - none
