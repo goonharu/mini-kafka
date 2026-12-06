@@ -29,9 +29,10 @@ M0 (contracts, together): in progress
   tested end to end against a fake broker. Its connection, metadata and error types are
   private copies until the shared `conn.rs` / `metadata.rs` / `error.rs` are decided;
   `lib.rs` only declares the module.
-- `mk` CLI (branch `feat/cli-commands`, not on main): `mk produce` (stdin lines, `--key`,
-  `--key-separator`, `--partition`, `-v`), `mk topics`, `mk offsets`; bootstrap from
-  `-b` or `MK_BOOTSTRAP`. Tested end to end by running the binary against a fake broker.
+- `mk` CLI (branch `feat/cli-commands`, not on main): `mk create` (`--partitions`,
+  `--if-not-exists`), `mk produce` (stdin lines, `--key`, `--key-separator`,
+  `--partition`, `-v`), `mk topics`, `mk offsets`; bootstrap from `-b` or `MK_BOOTSTRAP`.
+  Tested end to end by running the binary against a fake broker.
   `mk consume` waits for Track 2's consumer.
 
 ## Ready for other tracks to use

@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use bytes::BytesMut;
 use futures_util::{SinkExt, StreamExt};
 use mk_protocol::{
-    BrokerMetadata, ErrorCode, ListOffsetsRequest, ListOffsetsResponse, Message, MetadataResponse,
-    PartitionMetadata, ProduceResponse, Request, Response, TopicMetadata, assign_offsets,
-    decode_message_set, frame_codec,
+    BrokerMetadata, CreateTopicResponse, ErrorCode, ListOffsetsRequest, ListOffsetsResponse,
+    Message, MetadataResponse, PartitionMetadata, ProduceResponse, Request, Response,
+    TopicMetadata, assign_offsets, decode_message_set, frame_codec,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -24,9 +24,13 @@ const TOPIC: &str = "chat";
 
 type Log = Arc<Mutex<HashMap<i32, Vec<Message>>>>;
 
+/// Topics made with CreateTopic, and their partition counts.
+type Created = Arc<Mutex<HashMap<String, i32>>>;
+
 struct FakeBroker {
     addr: String,
     log: Log,
+    created: Created,
 }
 
 impl FakeBroker {
@@ -34,16 +38,28 @@ impl FakeBroker {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let log = Log::default();
-        let shared = Arc::clone(&log);
+        let created = Created::default();
+        let (shared_log, shared_created) = (Arc::clone(&log), Arc::clone(&created));
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(stream, addr.port(), partitions, Arc::clone(&shared)));
+                tokio::spawn(serve(
+                    stream,
+                    addr.port(),
+                    partitions,
+                    Arc::clone(&shared_log),
+                    Arc::clone(&shared_created),
+                ));
             }
         });
         Self {
             addr: addr.to_string(),
             log,
+            created,
         }
+    }
+
+    fn created(&self) -> HashMap<String, i32> {
+        self.created.lock().unwrap().clone()
     }
 
     fn values(&self, partition: i32) -> Vec<String> {
@@ -67,11 +83,11 @@ impl FakeBroker {
     }
 }
 
-async fn serve(stream: TcpStream, port: u16, partitions: i32, log: Log) {
+async fn serve(stream: TcpStream, port: u16, partitions: i32, log: Log, created: Created) {
     let mut framed = Framed::new(stream, frame_codec());
     while let Some(Ok(frame)) = framed.next().await {
         let (header, request) = Request::decode(frame).unwrap();
-        let response = handle(request, port, partitions, &log);
+        let response = handle(request, port, partitions, &log, &created);
         let mut out = BytesMut::new();
         response.encode(header.correlation_id, &mut out).unwrap();
         if framed.send(out.freeze()).await.is_err() {
@@ -80,7 +96,7 @@ async fn serve(stream: TcpStream, port: u16, partitions: i32, log: Log) {
     }
 }
 
-fn handle(request: Request, port: u16, partitions: i32, log: &Log) -> Response {
+fn handle(request: Request, port: u16, partitions: i32, log: &Log, created: &Created) -> Response {
     let mut log = log.lock().unwrap();
     let known = |topic: &str, p: i32| topic == TOPIC && (0..partitions).contains(&p);
     match request {
@@ -134,6 +150,19 @@ fn handle(request: Request, port: u16, partitions: i32, log: &Log) -> Response {
                 offset,
             }
             .into()
+        }
+        Request::CreateTopic(req) => {
+            if let Err(error) = req.validate() {
+                return CreateTopicResponse { error }.into();
+            }
+            let mut created = created.lock().unwrap();
+            let error = if req.topic == TOPIC || created.contains_key(&req.topic) {
+                ErrorCode::TopicAlreadyExists
+            } else {
+                created.insert(req.topic, req.partitions);
+                ErrorCode::None
+            };
+            CreateTopicResponse { error }.into()
         }
         other => panic!("fake broker got an unexpected request: {other:?}"),
     }
@@ -282,11 +311,75 @@ async fn unreachable_bootstrap_is_a_clear_error() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn create_makes_a_topic_once() {
+    let broker = FakeBroker::start(1).await;
+    let args = ["-b", &broker.addr, "create", "news", "--partitions", "3"];
+    let out = mk(&args, "", None).await;
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "created topic \"news\" with 3 partitions\n"
+    );
+    assert_eq!(broker.created(), HashMap::from([("news".to_owned(), 3)]));
+
+    let again = mk(&["-b", &broker.addr, "create", "news"], "", None).await;
+    assert!(!again.status.success());
+    assert_eq!(text(&again.stderr), "mk: topic \"news\" already exists\n");
+
+    let args = ["-b", &broker.addr, "create", "news", "--if-not-exists"];
+    let tolerant = mk(&args, "", None).await;
+    assert!(
+        tolerant.status.success(),
+        "stderr: {}",
+        text(&tolerant.stderr)
+    );
+    assert_eq!(text(&tolerant.stdout), "topic \"news\" already exists\n");
+    assert_eq!(broker.created().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_defaults_to_one_partition() {
+    let broker = FakeBroker::start(1).await;
+    let out = mk(&["-b", &broker.addr, "create", "solo"], "", None).await;
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "created topic \"solo\" with 1 partition\n"
+    );
+    assert_eq!(broker.created(), HashMap::from([("solo".to_owned(), 1)]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_rejects_bad_requests_before_sending() {
+    // Nothing listens here, so these errors can only come from the CLI's
+    // own checks: sending would have failed with "no bootstrap broker".
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    drop(listener);
+
+    let name = mk(&["-b", &addr, "create", "chat room"], "", None).await;
+    assert!(!name.status.success());
+    let stderr = text(&name.stderr);
+    assert!(
+        stderr.starts_with("mk: invalid topic name \"chat room\": use 1 to 200 characters"),
+        "{stderr}"
+    );
+
+    let args = ["-b", &addr, "create", "chat", "--partitions", "129"];
+    let count = mk(&args, "", None).await;
+    assert!(!count.status.success());
+    assert_eq!(
+        text(&count.stderr),
+        "mk: invalid partition count 129: use 1 to 128\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn help_lists_the_commands() {
     let out = mk(&["--help"], "", None).await;
     assert!(out.status.success());
     let stdout = text(&out.stdout);
-    for command in ["produce", "topics", "offsets"] {
+    for command in ["create", "produce", "topics", "offsets"] {
         assert!(stdout.contains(command), "{stdout}");
     }
 }

@@ -1,4 +1,5 @@
-//! The `mk` command-line tool: produce records and inspect the cluster.
+//! The `mk` command-line tool: create topics, produce records and inspect the
+//! cluster.
 //!
 //! The binary (`src/main.rs`) only parses arguments and wires stdio; all
 //! logic is here so it can be tested against a fake broker.
@@ -34,6 +35,28 @@ pub async fn run(
 ) -> Result<bool, CliError> {
     let timeout = cli.timeout();
     match cli.command {
+        Command::Create(args) => {
+            let admin = admin::Admin::new(cli.bootstrap, cli.client_id, timeout);
+            match admin.create_topic(&args.topic, args.partitions).await {
+                Ok(()) => {
+                    let noun = if args.partitions == 1 {
+                        "partition"
+                    } else {
+                        "partitions"
+                    };
+                    writeln!(
+                        out,
+                        "created topic {:?} with {} {noun}",
+                        args.topic, args.partitions
+                    )?;
+                }
+                Err(CliError::TopicExists(topic)) if args.if_not_exists => {
+                    writeln!(out, "topic {topic:?} already exists")?;
+                }
+                Err(e) => return Err(e),
+            }
+            Ok(true)
+        }
         Command::Produce(args) => {
             let producer = Producer::connect(ProducerConfig {
                 bootstrap: cli.bootstrap,

@@ -1,8 +1,11 @@
-//! Read-only cluster queries: `mk topics` and `mk offsets`.
+//! Cluster administration: `mk create`, `mk topics` and `mk offsets`.
 
 use std::time::Duration;
 
-use mk_protocol::{ListOffsetsRequest, MetadataRequest, MetadataResponse, Request, Response};
+use mk_protocol::{
+    CreateTopicRequest, ErrorCode, ListOffsetsRequest, MetadataRequest, MetadataResponse, Request,
+    Response,
+};
 
 use crate::error::CliError;
 use crate::rpc::call;
@@ -49,6 +52,42 @@ impl Admin {
             {
                 return Ok(metadata);
             }
+        }
+        Err(CliError::NoBrokerAvailable)
+    }
+
+    /// Creates `topic` with `partitions` partitions through the first
+    /// bootstrap broker that answers (contract section 11).
+    ///
+    /// The name and count are checked here first, with the same rules as the
+    /// broker, so a bad request fails without contacting anyone. A retry on
+    /// the next broker after a lost response can report [`CliError::TopicExists`]
+    /// for a topic the first attempt created.
+    pub async fn create_topic(&self, topic: &str, partitions: i32) -> Result<(), CliError> {
+        let body = CreateTopicRequest {
+            topic: topic.to_owned(),
+            partitions,
+        };
+        body.validate().map_err(|code| match code {
+            ErrorCode::InvalidPartitions => CliError::InvalidPartitionCount(partitions),
+            _ => CliError::InvalidTopicName(topic.to_owned()),
+        })?;
+        let request = Request::CreateTopic(body);
+        for addr in &self.bootstrap {
+            let Ok(response) = call(addr, &self.client_id, &request, self.timeout).await else {
+                continue;
+            };
+            return match response {
+                Response::CreateTopic(r) => match r.error {
+                    ErrorCode::None => Ok(()),
+                    ErrorCode::TopicAlreadyExists => Err(CliError::TopicExists(topic.to_owned())),
+                    code => Err(CliError::Broker {
+                        code,
+                        context: format!("CreateTopic {topic:?}"),
+                    }),
+                },
+                _ => Err(CliError::UnexpectedResponse),
+            };
         }
         Err(CliError::NoBrokerAvailable)
     }
@@ -246,6 +285,25 @@ mod tests {
         let admin = Admin::new(vec![], "t".into(), Duration::from_secs(1));
         assert!(matches!(
             admin.metadata(&[]).await,
+            Err(CliError::NoBrokerAvailable)
+        ));
+    }
+
+    #[tokio::test]
+    async fn create_topic_checks_before_contacting_brokers() {
+        // No brokers at all: a bad request must fail on its own rules,
+        // not with NoBrokerAvailable.
+        let admin = Admin::new(vec![], "t".into(), Duration::from_secs(1));
+        assert!(matches!(
+            admin.create_topic("chat room", 1).await,
+            Err(CliError::InvalidTopicName(name)) if name == "chat room"
+        ));
+        assert!(matches!(
+            admin.create_topic("chat", 0).await,
+            Err(CliError::InvalidPartitionCount(0))
+        ));
+        assert!(matches!(
+            admin.create_topic("chat", 1).await,
             Err(CliError::NoBrokerAvailable)
         ));
     }

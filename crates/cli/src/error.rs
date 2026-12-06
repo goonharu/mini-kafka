@@ -4,7 +4,7 @@ use std::fmt;
 use std::io;
 
 use mk_client::ProducerError;
-use mk_protocol::{DecodeError, EncodeError, ErrorCode};
+use mk_protocol::{CreateTopicRequest, DecodeError, EncodeError, ErrorCode};
 
 /// Why an `mk` command failed.
 #[derive(Debug)]
@@ -28,6 +28,12 @@ pub enum CliError {
     NoBrokerAvailable,
     /// The topic does not exist.
     UnknownTopic(String),
+    /// The topic already exists (CreateTopic).
+    TopicExists(String),
+    /// The topic name breaks the naming rule, so nothing was sent.
+    InvalidTopicName(String),
+    /// The partition count is out of range, so nothing was sent.
+    InvalidPartitionCount(i32),
     /// The topic has no such partition.
     UnknownPartition {
         /// Topic asked for.
@@ -62,6 +68,18 @@ impl fmt::Display for CliError {
             }
             Self::NoBrokerAvailable => write!(f, "no bootstrap broker answered"),
             Self::UnknownTopic(topic) => write!(f, "topic {topic:?} does not exist"),
+            Self::TopicExists(topic) => write!(f, "topic {topic:?} already exists"),
+            Self::InvalidTopicName(topic) => write!(
+                f,
+                "invalid topic name {topic:?}: use 1 to {} characters from A-Z, a-z, 0-9, \
+                 '.', '_' and '-'",
+                CreateTopicRequest::MAX_NAME_LEN
+            ),
+            Self::InvalidPartitionCount(count) => write!(
+                f,
+                "invalid partition count {count}: use 1 to {}",
+                CreateTopicRequest::MAX_PARTITIONS
+            ),
             Self::UnknownPartition { topic, partition } => {
                 write!(f, "topic {topic:?} has no partition {partition}")
             }
@@ -129,6 +147,23 @@ mod tests {
             CliError::UnknownTopic("x".into())
                 .to_string()
                 .contains("\"x\"")
+        );
+    }
+
+    #[test]
+    fn create_topic_messages_give_the_rule() {
+        assert_eq!(
+            CliError::TopicExists("chat".into()).to_string(),
+            "topic \"chat\" already exists"
+        );
+        assert_eq!(
+            CliError::InvalidTopicName("a b".into()).to_string(),
+            "invalid topic name \"a b\": use 1 to 200 characters from A-Z, a-z, 0-9, \
+             '.', '_' and '-'"
+        );
+        assert_eq!(
+            CliError::InvalidPartitionCount(0).to_string(),
+            "invalid partition count 0: use 1 to 128"
         );
     }
 

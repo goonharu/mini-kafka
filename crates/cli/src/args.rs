@@ -42,12 +42,29 @@ impl Cli {
 /// The `mk` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Create a topic with a fixed number of partitions.
+    Create(CreateArgs),
     /// Send stdin to a topic, one record per line.
     Produce(ProduceArgs),
     /// List brokers, topics, partitions and their leaders.
     Topics(TopicsArgs),
     /// Show the earliest and latest offset of each partition of a topic.
     Offsets(OffsetsArgs),
+}
+
+/// Arguments of `mk create`.
+#[derive(Debug, Clone, Args)]
+pub struct CreateArgs {
+    /// Topic to create: letters, digits, '.', '_' and '-' only.
+    pub topic: String,
+
+    /// Number of partitions. It cannot be changed later.
+    #[arg(long, default_value_t = 1)]
+    pub partitions: i32,
+
+    /// Succeed without changing anything if the topic already exists.
+    #[arg(long)]
+    pub if_not_exists: bool,
 }
 
 /// Arguments of `mk produce`.
@@ -149,6 +166,24 @@ mod tests {
             panic!("expected topics");
         };
         assert_eq!(args.topics, ["chat", "stats"]);
+    }
+
+    #[test]
+    fn create_defaults_and_flags() {
+        assert!(parse(&["create"]).is_err());
+        let Command::Create(args) = parse(&["create", "chat"]).unwrap().command else {
+            panic!("expected create");
+        };
+        assert_eq!(args.topic, "chat");
+        assert_eq!(args.partitions, 1);
+        assert!(!args.if_not_exists);
+
+        let cli = parse(&["create", "chat", "--partitions", "3", "--if-not-exists"]).unwrap();
+        let Command::Create(args) = cli.command else {
+            panic!("expected create");
+        };
+        assert_eq!(args.partitions, 3);
+        assert!(args.if_not_exists);
     }
 
     #[test]
