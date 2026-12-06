@@ -1,8 +1,10 @@
-//! Request and response bodies, one module per API (contract sections 5–8).
+//! Request and response bodies, one module per API (contract sections 5–8
+//! and 11).
 //!
 //! Each body has `encode` and `decode`. A body comes after its header in the
 //! same frame; see [`crate::header`].
 
+pub mod create_topic;
 pub mod fetch;
 pub mod list_offsets;
 pub mod metadata;

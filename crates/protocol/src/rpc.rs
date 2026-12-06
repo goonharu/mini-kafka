@@ -11,6 +11,7 @@
 
 use bytes::{Buf, BufMut, BytesMut};
 
+use crate::api::create_topic::{CreateTopicRequest, CreateTopicResponse};
 use crate::api::fetch::{FetchRequest, FetchResponse};
 use crate::api::list_offsets::{ListOffsetsRequest, ListOffsetsResponse};
 use crate::api::metadata::{MetadataRequest, MetadataResponse};
@@ -40,6 +41,8 @@ pub enum Request {
     ListOffsets(ListOffsetsRequest),
     /// api_key 3.
     Metadata(MetadataRequest),
+    /// api_key 19.
+    CreateTopic(CreateTopicRequest),
 }
 
 impl Request {
@@ -50,6 +53,7 @@ impl Request {
             Self::Fetch(_) => ApiKey::Fetch,
             Self::ListOffsets(_) => ApiKey::ListOffsets,
             Self::Metadata(_) => ApiKey::Metadata,
+            Self::CreateTopic(_) => ApiKey::CreateTopic,
         }
     }
 
@@ -76,6 +80,7 @@ impl Request {
             Self::Fetch(body) => body.encode(buf),
             Self::ListOffsets(body) => body.encode(buf),
             Self::Metadata(body) => body.encode(buf),
+            Self::CreateTopic(body) => body.encode(buf),
         }
     }
 
@@ -97,6 +102,7 @@ impl Request {
             ApiKey::Fetch => Self::Fetch(FetchRequest::decode(&mut frame)?),
             ApiKey::ListOffsets => Self::ListOffsets(ListOffsetsRequest::decode(&mut frame)?),
             ApiKey::Metadata => Self::Metadata(MetadataRequest::decode(&mut frame)?),
+            ApiKey::CreateTopic => Self::CreateTopic(CreateTopicRequest::decode(&mut frame)?),
         };
         expect_end(&frame)?;
         Ok((header, body))
@@ -114,6 +120,8 @@ pub enum Response {
     ListOffsets(ListOffsetsResponse),
     /// Answers [`Request::Metadata`].
     Metadata(MetadataResponse),
+    /// Answers [`Request::CreateTopic`].
+    CreateTopic(CreateTopicResponse),
 }
 
 impl Response {
@@ -124,6 +132,7 @@ impl Response {
             Self::Fetch(_) => ApiKey::Fetch,
             Self::ListOffsets(_) => ApiKey::ListOffsets,
             Self::Metadata(_) => ApiKey::Metadata,
+            Self::CreateTopic(_) => ApiKey::CreateTopic,
         }
     }
 
@@ -142,6 +151,10 @@ impl Response {
                 Ok(())
             }
             Self::Metadata(body) => body.encode(buf),
+            Self::CreateTopic(body) => {
+                body.encode(buf);
+                Ok(())
+            }
         }
     }
 
@@ -160,6 +173,7 @@ impl Response {
             ApiKey::Fetch => Self::Fetch(FetchResponse::decode(&mut frame)?),
             ApiKey::ListOffsets => Self::ListOffsets(ListOffsetsResponse::decode(&mut frame)?),
             ApiKey::Metadata => Self::Metadata(MetadataResponse::decode(&mut frame)?),
+            ApiKey::CreateTopic => Self::CreateTopic(CreateTopicResponse::decode(&mut frame)?),
         };
         expect_end(&frame)?;
         Ok((header, body))
@@ -180,10 +194,12 @@ impl_from_body!(Request::Produce(ProduceRequest));
 impl_from_body!(Request::Fetch(FetchRequest));
 impl_from_body!(Request::ListOffsets(ListOffsetsRequest));
 impl_from_body!(Request::Metadata(MetadataRequest));
+impl_from_body!(Request::CreateTopic(CreateTopicRequest));
 impl_from_body!(Response::Produce(ProduceResponse));
 impl_from_body!(Response::Fetch(FetchResponse));
 impl_from_body!(Response::ListOffsets(ListOffsetsResponse));
 impl_from_body!(Response::Metadata(MetadataResponse));
+impl_from_body!(Response::CreateTopic(CreateTopicResponse));
 
 #[cfg(test)]
 mod tests {
@@ -220,6 +236,11 @@ mod tests {
                 topics: vec!["chat".to_owned()],
             }
             .into(),
+            CreateTopicRequest {
+                topic: "chat".to_owned(),
+                partitions: 3,
+            }
+            .into(),
         ]
     }
 
@@ -247,6 +268,10 @@ mod tests {
                     name: "chat".to_owned(),
                     partitions: vec![PartitionMetadata { id: 0, leader: 1 }],
                 }],
+            }
+            .into(),
+            CreateTopicResponse {
+                error: ErrorCode::TopicAlreadyExists,
             }
             .into(),
         ]
@@ -362,7 +387,8 @@ mod tests {
                 ApiKey::Produce,
                 ApiKey::Fetch,
                 ApiKey::ListOffsets,
-                ApiKey::Metadata
+                ApiKey::Metadata,
+                ApiKey::CreateTopic
             ]
         );
         assert_eq!(keys, resp_keys);
