@@ -233,7 +233,9 @@ consumer.close().await?;                    // release owners, revoke lease; no 
 - **Fetching:** one Fetch per owned partition, sent to its leader from the shared
   `Cluster` (client.md §3), on connections separate from any producer (client.md §2).
   The consumer handles the partial tail (protocol §6) and checks every message's CRC end
-  to end (storage.md §4).
+  to end (storage.md §4). It accepts a Fetch response larger than `fetch_max_bytes`:
+  the broker always returns at least one whole message (KIP-74, protocol §6), up to
+  the broker's max message size.
 - **Reset policy** (`auto_offset_reset`): if there is no committed offset, or Fetch returns
   error 1 (e.g. after retention), the consumer asks ListOffsets for `Earliest` (default:
   the archiver and stats need all history) or `Latest` (chat clients that only want new
