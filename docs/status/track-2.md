@@ -1,5 +1,5 @@
 # Track 2: Coordination & Groups
-Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-04
+Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-06
 
 Paths: `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver`
 
@@ -7,13 +7,13 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M0 (contracts, together): not started
+M0 (contracts, together): draft up (`docs/contracts/etcd-keys.md`)
 
 ## Done on main
 - nothing yet (scaffold only)
 
 ## In progress
-- nothing yet
+- M0: etcd key layout + consumer API proposal, branch `docs/etcd-keys`
 
 ## Ready for other tracks to use
 - nothing yet
@@ -22,4 +22,7 @@ M0 (contracts, together): not started
 - M0 contracts (wire messages, storage API, client API, etcd keys)
 
 ## Contract change requests
-- none
+- `crates/client` `error.rs`: add `ClientError` variants `Etcd`, `NotOwner`,
+  `RebalanceFailed`, `InvalidName` (etcd-keys.md §8).
+- `crates/client`: Cargo feature gating `etcd-client` vs a separate `mk-group` crate
+  (etcd-keys.md §9, open question 1).
