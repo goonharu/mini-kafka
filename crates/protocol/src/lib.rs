@@ -11,7 +11,8 @@
 //! - **Broker:** [`Request::decode`] a payload; answer with
 //!   [`Response::encode`] and the request's `correlation_id`, in arrival
 //!   order. On a decode error, close the connection. For Produce, run
-//!   [`assign_offsets`] on the mutable message set, then append it as-is.
+//!   [`assign_offsets`] on the mutable message set, then append it as-is;
+//!   the byte ranges it returns locate each message for the offset index.
 //!   For Fetch, write [`FetchResponse::encode_frame_prefix`] and `sendfile()`
 //!   the set.
 //! - **Client:** [`Request::encode`] with a fresh `correlation_id`;
