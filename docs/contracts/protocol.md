@@ -122,6 +122,10 @@ response: error:i16  high_watermark:i64  message_set:bytes   <- always last
   rest, and next fetches from the last whole message's offset + 1.
   *Alt:* broker trims to a message boundary using its index: cleaner client, more broker
   work per fetch.
+- **A response may exceed `max_bytes`** (proposed answer to open question 6,
+  `storage.md` §7): if the first message alone is bigger than `max_bytes`, the broker
+  returns all of it anyway (Kafka KIP-74), but never more than `max_message_bytes` plus
+  headers. Clients decode it as usual.
 - `offset` below the earliest or above `high_watermark` -> error 1. `offset ==
   high_watermark` -> wait, then possibly return an empty set.
 
@@ -184,6 +188,9 @@ Same numbers and names as Kafka, so Kafka's docs work as a reference.
 
 ## 11. Open questions
 
+Answers proposed in the other M0 drafts are noted under each question. None is decided
+until the group records it as a D#.
+
 **Depend on other contracts**
 
 1. **Logical vs byte offsets** -> `storage.md`.
@@ -191,31 +198,49 @@ Same numbers and names as Kafka, so Kafka's docs work as a reference.
    Byte (Kafka paper, 2011): offset = file position, no index, but the `offset` field is
    redundant and offsets are not consecutive. Changes the meaning of `offset`,
    `base_offset`, `high_watermark`, Fetch, ListOffsets and error 1.
+   **Proposed answer** (`storage.md` §3): logical offsets, numbered 0, 1, 2, ... per
+   partition, as `assign_offsets` already does.
 2. **Stored message format = wire format** -> `storage.md`.
    Needed for `sendfile` (section 6). If storage keeps another format, Fetch must
    re-encode and putting `message_set` last no longer buys anything.
+   **Proposed answer** (`storage.md` §4): yes. A `.log` file is the produced message sets
+   with offsets written in, so any range that starts on a message boundary can be sent
+   with `sendfile` unchanged.
 3. **Consumers use etcd directly for groups and committed offsets** -> `etcd-keys.md`.
    If yes, this protocol needs no OffsetCommit / JoinGroup APIs (Kafka paper: consumers
    coordinate through ZooKeeper). If no, we add them (modern Kafka group coordinator).
    Cost of "yes": every consumer (stats, archiver, chat, gateway) needs etcd access.
+   **Proposed answer** (`etcd-keys.md` §1): yes, for group keys only (members, owners,
+   committed offsets). Partition leaders still come from Metadata (section 7), so no
+   group APIs are added here.
 4. **Topic creation** -> `etcd-keys.md` (and this file if an API is added).
    a) Auto-create on first produce: zero ceremony, but typos create topics and the
    partition count is a broker default. b) CreateTopic API: explicit, broker validates
    and writes etcd; one more API here. c) `mk` writes to etcd directly: no protocol
    change, but `mk` needs etcd access and the key layout.
+   **Proposed answer** (`etcd-keys.md` §4): b), a CreateTopic API
+   (`topic:string  partitions:i32` -> `error:i16`) with two new error codes. Not in this
+   file yet: it needs its own section, an `api_key` and error numbers.
 
 **Raised while drafting**
 
-5. **Head-of-line blocking from rule 4.** A long-poll Fetch holds its connection for up
-   to `max_wait_ms`. Proposed: clients open a separate connection for long-poll fetches;
-   or switch to out-of-order responses (section 3 alt).
+5. **Head-of-line blocking from the in-order rule (section 3).** A long-poll Fetch holds
+   its connection for up to `max_wait_ms`. Proposed: clients open a separate connection
+   for long-poll fetches; or switch to out-of-order responses (section 3 alt).
+   **Still open.** It now affects the consumer: `etcd-keys.md` §8 sends one long-poll
+   Fetch per owned partition, so on one shared connection each fetch waits behind the
+   others.
 6. **First message bigger than `max_bytes`.** The client gets only a partial message and
    makes no progress. a) Client sees zero whole messages and retries with a larger
    `max_bytes` (old Kafka consumer). b) Broker always returns at least one whole message
    (Kafka KIP-74).
+   **Proposed answer** (`storage.md` §7): b). Section 6 notes that a response may then
+   exceed `max_bytes`.
 7. **Timestamp source.** Producer sets it (CreateTime) or broker overwrites it
    (LogAppendTime). Broker overwrite means recomputing the CRC, since `timestamp` is
    under it.
+   **Proposed answer** (`client.md` §9, `storage.md` §4): CreateTime. The producer sets
+   `timestamp` and the broker stores it unchanged, so no CRC is recomputed.
 8. **Rejecting unknown versions.** Close the connection (proposed) vs an
    UNSUPPORTED_VERSION (Kafka code 35) response, which needs a body shape that every
    API version agrees on.
