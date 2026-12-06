@@ -365,6 +365,14 @@ async fn create_rejects_bad_requests_before_sending() {
         "{stderr}"
     );
 
+    let dot = mk(&["-b", &addr, "create", ".."], "", None).await;
+    assert!(!dot.status.success());
+    let stderr = text(&dot.stderr);
+    assert!(
+        stderr.starts_with("mk: invalid topic name \"..\"") && stderr.contains("reserved"),
+        "{stderr}"
+    );
+
     let args = ["-b", &addr, "create", "chat", "--partitions", "129"];
     let count = mk(&args, "", None).await;
     assert!(!count.status.success());

@@ -55,7 +55,8 @@ pub enum Command {
 /// Arguments of `mk create`.
 #[derive(Debug, Clone, Args)]
 pub struct CreateArgs {
-    /// Topic to create: letters, digits, '.', '_' and '-' only.
+    /// Topic to create: letters, digits, '.', '_' and '-' only ('.' and '..'
+    /// alone are reserved).
     pub topic: String,
 
     /// Number of partitions. It cannot be changed later.

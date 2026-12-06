@@ -294,10 +294,12 @@ mod tests {
         // No brokers at all: a bad request must fail on its own rules,
         // not with NoBrokerAvailable.
         let admin = Admin::new(vec![], "t".into(), Duration::from_secs(1));
-        assert!(matches!(
-            admin.create_topic("chat room", 1).await,
-            Err(CliError::InvalidTopicName(name)) if name == "chat room"
-        ));
+        for bad in ["chat room", ".", ".."] {
+            assert!(matches!(
+                admin.create_topic(bad, 1).await,
+                Err(CliError::InvalidTopicName(name)) if name == bad
+            ));
+        }
         assert!(matches!(
             admin.create_topic("chat", 0).await,
             Err(CliError::InvalidPartitionCount(0))
