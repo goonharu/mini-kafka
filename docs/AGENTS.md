@@ -117,8 +117,8 @@ Progress:   ~NN% of Track <N>
 - **Never:** push to `main`, force-push a shared branch, merge a PR, or delete a branch
   you did not create.
 - **Pull requests:** open one only when your member asks. Include the status-file update
-  in the same PR as the code. The track's reviewer (ownership table) approves; the member
-  merges.
+  in the same PR as the code. The track's reviewer (ownership table) approves **and
+  merges**; nobody merges their own PR. Agents never merge.
 - **`Cargo.lock` conflicts:** take `main`'s version, then run `cargo build` to regenerate.
 
 ## 7. Code standards
