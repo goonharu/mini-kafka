@@ -23,7 +23,9 @@ M0 (contracts, together): draft up (`docs/contracts/etcd-keys.md`)
 
 ## Contract change requests
 - `crates/client` `error.rs`: add `ClientError` variants `Etcd`, `NotOwner`,
-  `RebalanceFailed`, `InvalidName` (etcd-keys.md §8).
+  `RebalanceFailed`, `InvalidName` (etcd-keys.md §8). `Etcd` wraps
+  `Arc<dyn Error + Send + Sync>` and exists in every build (not behind the `group`
+  feature); `ClientError` becomes `#[non_exhaustive]`.
 - `crates/client`: Cargo feature gating `etcd-client` vs a separate `mk-group` crate
   (etcd-keys.md §9, open question 1).
 - `crates/protocol` / protocol.md (Track 3): add a CreateTopic API

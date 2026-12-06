@@ -331,10 +331,21 @@ above, plus:
 
 | Variant | Meaning | Retriable |
 |---|---|---|
-| `Etcd` | etcd request failed or the lease was lost | yes |
+| `Etcd(Arc<dyn Error + Send + Sync>)` | etcd request failed or the lease was lost | yes |
 | `NotOwner` | guarded commit failed; the partition has a new owner (§7) | no (rebalance) |
 | `RebalanceFailed` | claims still failing after 10 rounds (§6) | no |
 | `InvalidName` | topic, group or consumer id outside the charset (§2) | no |
+
+- **`Etcd` names no etcd-client type and exists in every build**, with or without the
+  `group` feature (§9). `etcd_client::Error` is not `Clone` (it can hold an `io::Error`),
+  but client.md §4 needs `ClientError: Clone`; the `Arc` makes it cloneable and keeps
+  the cause chain (`source()`) for debugging.
+  *Alt:* `Etcd(String)`: simpler, but the original error and its cause chain are lost.
+- If `Etcd` existed only with the feature, Cargo's feature unification (e.g. `cargo test`
+  at the workspace root builds `mk-client` once, with the feature on) would break an
+  exhaustive `match` in a producer-only crate. So the variant is unconditional, and
+  `ClientError` is marked **`#[non_exhaustive]`**, so later variants are not a breaking
+  change either.
 
 ## 9. Open questions
 
