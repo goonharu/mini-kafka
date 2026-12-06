@@ -55,12 +55,13 @@ impl CreateTopicRequest {
     /// # Errors
     ///
     /// [`ErrorCode::InvalidTopicException`] if `topic` is empty, longer than
-    /// [`Self::MAX_NAME_LEN`] or has a character outside `[A-Za-z0-9._-]`;
-    /// otherwise [`ErrorCode::InvalidPartitions`] if `partitions` is below 1
-    /// or above [`Self::MAX_PARTITIONS`].
+    /// [`Self::MAX_NAME_LEN`], `.` or `..`, or has a character outside
+    /// `[A-Za-z0-9._-]`; otherwise [`ErrorCode::InvalidPartitions`] if
+    /// `partitions` is below 1 or above [`Self::MAX_PARTITIONS`].
     pub fn validate(&self) -> Result<(), ErrorCode> {
         let name_ok = !self.topic.is_empty()
             && self.topic.len() <= Self::MAX_NAME_LEN
+            && !matches!(self.topic.as_str(), "." | "..")
             && self
                 .topic
                 .bytes()
@@ -156,7 +157,15 @@ mod tests {
     #[test]
     fn valid_requests_pass() {
         let longest = "a".repeat(CreateTopicRequest::MAX_NAME_LEN);
-        for topic in ["chat", "x", "Chat-room_2.log", longest.as_str()] {
+        // Dots are fine anywhere; only the names "." and ".." are refused.
+        for topic in [
+            "chat",
+            "x",
+            "Chat-room_2.log",
+            ".chat",
+            "...",
+            longest.as_str(),
+        ] {
             assert_eq!(request(topic, 1).validate(), Ok(()), "{topic:?}");
         }
         let most = request("chat", CreateTopicRequest::MAX_PARTITIONS);
@@ -166,7 +175,16 @@ mod tests {
     #[test]
     fn bad_names_are_invalid_topic() {
         let too_long = "a".repeat(CreateTopicRequest::MAX_NAME_LEN + 1);
-        for topic in ["", too_long.as_str(), "chat room", "chat/0", "café", "a*"] {
+        for topic in [
+            "",
+            too_long.as_str(),
+            ".",
+            "..",
+            "chat room",
+            "chat/0",
+            "café",
+            "a*",
+        ] {
             assert_eq!(
                 request(topic, 1).validate(),
                 Err(ErrorCode::InvalidTopicException),
