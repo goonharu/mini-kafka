@@ -5,7 +5,7 @@
 //!   offset      i64     assigned by the broker
 //!   size        i32     bytes after this field (crc32 .. value)
 //!   crc32       u32     CRC32 (IEEE) over magic .. value
-//!   magic       u8      0
+//!   magic       u8      1 (Kafka's v1 layout, the one with a timestamp)
 //!   attributes  u8      0 (reserved)
 //!   timestamp   i64     ms since Unix epoch
 //!   key         bytes
@@ -24,8 +24,9 @@ use crc32fast::Hasher;
 use crate::error::{DecodeError, EncodeError};
 use crate::primitive::{get_i32, get_i64, get_u8, get_u32};
 
-/// The only message format version defined so far.
-pub const MAGIC: u8 = 0;
+/// The only message format version accepted: Kafka's v1 layout, the first
+/// with a timestamp (D2). Any other value is [`DecodeError::UnsupportedMagic`].
+pub const MAGIC: u8 = 1;
 
 /// Bytes before a message's `size`-counted part: `offset` (8) + `size` (4).
 pub const LOG_OVERHEAD: usize = 12;
@@ -331,7 +332,7 @@ mod tests {
         assert_eq!(&buf[0..8], &5i64.to_be_bytes());
         assert_eq!(&buf[8..12], &24i32.to_be_bytes());
         let covered = [
-            &[0u8, 0][..],          // magic, attributes
+            &[1u8, 0][..],          // magic 1 (D2), attributes
             &[0; 8],                // timestamp
             &(-1i32).to_be_bytes(), // null key
             &2i32.to_be_bytes(),    // value length
@@ -376,12 +377,16 @@ mod tests {
 
     #[test]
     fn unknown_magic_is_rejected_before_crc() {
-        let mut buf = encode(&msg(0, None, Some(b"x")));
-        buf[16] = 2;
-        assert_eq!(
-            Message::decode(&mut Bytes::from(buf)),
-            Err(DecodeError::UnsupportedMagic(2))
-        );
+        // 0 is Kafka's layout without a timestamp (rejected by D2); 2 is
+        // Kafka's record batch. The CRC still matches, so magic is checked first.
+        for magic in [0, 2] {
+            let mut buf = encode(&msg(0, None, Some(b"x")));
+            buf[16] = magic;
+            assert_eq!(
+                Message::decode(&mut Bytes::from(buf)),
+                Err(DecodeError::UnsupportedMagic(magic))
+            );
+        }
     }
 
     #[test]
