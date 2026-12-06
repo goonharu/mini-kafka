@@ -26,3 +26,6 @@ M0 (contracts, together): draft up (`docs/contracts/etcd-keys.md`)
   `RebalanceFailed`, `InvalidName` (etcd-keys.md §8).
 - `crates/client`: Cargo feature gating `etcd-client` vs a separate `mk-group` crate
   (etcd-keys.md §9, open question 1).
+- `crates/protocol` / protocol.md (Track 3): add a CreateTopic API
+  (`topic`, `partitions` → `error`) and its two error codes (etcd-keys.md §4, answers
+  protocol Q4).
