@@ -2,18 +2,24 @@
 //! `RUST_LOG` (default `info`).
 
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
 use etcd_client::{Client, ConnectOptions};
 use mk_broker::registry::{self, RegistryConfig};
+use mk_broker::server::{self, StubHandler};
 use mk_broker::{Args, Config, Result, broker_id};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        // No color codes in `docker compose logs` or redirected output.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
@@ -35,6 +41,10 @@ async fn run() -> Result<()> {
         "starting broker"
     );
 
+    // Listen before registering: once the key is in etcd, clients may connect.
+    let listener = TcpListener::bind(config.bind_addr).await?;
+    tracing::info!(addr = %listener.local_addr()?, "listening");
+
     let etcd = Client::connect(
         &config.etcd_endpoints,
         Some(ConnectOptions::new().with_connect_timeout(Duration::from_secs(5))),
@@ -48,9 +58,18 @@ async fn run() -> Result<()> {
     )
     .await?;
 
+    let (stop, stop_rx) = watch::channel(false);
+    let server = tokio::spawn(server::serve(listener, Arc::new(StubHandler), stop_rx));
+
     shutdown_signal().await;
     tracing::info!("shutting down");
-    registration.shutdown().await
+    // Unregister first so clients stop routing here, then drain connections.
+    let unregistered = registration.shutdown().await;
+    let _ = stop.send(true);
+    if let Err(e) = server.await {
+        tracing::warn!("server task ended abnormally: {e}");
+    }
+    unregistered
 }
 
 /// Waits for Ctrl-C or, on Unix, SIGTERM (what `docker stop` sends).

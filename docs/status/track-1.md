@@ -22,7 +22,9 @@ M2 (broker): started on branch `feat/broker-server`
   - [x] etcd registration (D12): `/mk/brokers/<id>` on a 10 s lease, create-only, keep-alive
     every TTL/3, keeps serving and recovers in the background, lease revoked on
     SIGTERM/Ctrl-C. etcd tests are `#[ignore]` (need `ETCD_ENDPOINTS`).
-  - [ ] TCP accept loop with D1 framing; dispatch stubbed until #4 merges
+  - [x] TCP accept loop with D1 framing (u32 BE length, 16 MiB max), one task per
+    connection, answers in request order; dispatch is a stub that closes the connection
+    until #4 merges. Draft PR #14.
 
 ## Ready for other tracks to use
 - **Broker settings** (on `feat/broker-server`, not merged yet; names are final). Each
