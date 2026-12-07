@@ -47,6 +47,17 @@ pub async fn delete_topic(c: &mut Client, topic: &str) {
     .unwrap();
 }
 
+/// Deletes every key of `group` (committed offsets have no lease).
+pub async fn delete_group(c: &mut Client, group: &str) {
+    let prefix = format!("/mk/groups/{group}/");
+    c.delete(
+        prefix,
+        Some(etcd_client::DeleteOptions::new().with_prefix()),
+    )
+    .await
+    .unwrap();
+}
+
 /// The current etcd revision.
 pub async fn current_revision(c: &mut Client) -> i64 {
     let resp = c
