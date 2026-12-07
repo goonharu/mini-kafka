@@ -23,7 +23,8 @@ M1/M2: consumer groups (D13), branch `feat/client-group`
     a "lease lost" signal, lease revoked on `close` (etcd-keys.md §5); etcd tests are
     `#[ignore]` and read `ETCD_ENDPOINTS`
   - temporary `group::GroupError` (`Etcd`, `InvalidName`) standing in for the shared
-    `ClientError`; swapped once #6 lands `error.rs` on `main`
+    `ClientError`; swapped once #6 lands `error.rs` on `main`. At the swap, map a
+    `getrandom` failure in `Membership::join` (now `Etcd`) to a fitting `ClientError` variant
 - Next: the one-revision read + watch (Algorithm 1 step 1), then claims and release.
   Rejoin after a lost lease comes with Algorithm 1.
 

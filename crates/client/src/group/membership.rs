@@ -59,6 +59,8 @@ impl Membership {
         ttl: Duration,
     ) -> Result<Self, GroupError> {
         validate_name(group)?;
+        // Not an etcd failure, but GroupError has no better variant; map it to the
+        // matching ClientError variant when ClientError replaces GroupError (#6).
         let suffix = getrandom::u64()
             .map_err(|e| GroupError::etcd_msg(format!("random consumer id: {e}")))?;
         let consumer_id = consumer_id(client_id, suffix)?;
