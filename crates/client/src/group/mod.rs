@@ -5,5 +5,9 @@
 //! depend on `etcd-client`. Key layout: `docs/contracts/etcd-keys.md`.
 
 mod assign;
+mod error;
+mod keys;
 
 pub use assign::assign_range;
+pub use error::GroupError;
+pub use keys::{consumer_id, member_key, member_value, validate_name, validate_topic};
