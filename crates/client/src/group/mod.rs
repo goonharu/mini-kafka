@@ -11,5 +11,8 @@ mod membership;
 
 pub use assign::assign_range;
 pub use error::GroupError;
-pub use keys::{consumer_id, member_key, member_value, validate_name, validate_topic};
+pub use keys::{
+    consumer_id, member_key, member_value, members_prefix, parse_member, parse_partition_key,
+    partitions_prefix, validate_name, validate_topic,
+};
 pub use membership::{Membership, SESSION_TTL};

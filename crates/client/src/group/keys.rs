@@ -70,6 +70,42 @@ fn check_consumer_id(id: &str) -> Result<(), GroupError> {
     }
 }
 
+/// The prefix of a group's member keys: `/mk/groups/<group>/members/`.
+/// Ends in `/`, so it never matches another group whose name starts the same.
+pub fn members_prefix(group: &str) -> Result<String, GroupError> {
+    validate_name(group)?;
+    Ok(format!("{ROOT}/groups/{group}/members/"))
+}
+
+/// The prefix of a topic's partition keys: `/mk/topics/<topic>/partitions/`.
+pub fn partitions_prefix(topic: &str) -> Result<String, GroupError> {
+    validate_topic(topic)?;
+    Ok(format!("{ROOT}/topics/{topic}/partitions/"))
+}
+
+/// Parses the partition number from a key under `prefix` (from
+/// `partitions_prefix`). Returns `None` unless the rest is a canonical decimal
+/// `i32` >= 0 (`"7"`, not `"07"` or `"+7"`), so etcd's text order never matters.
+pub fn parse_partition_key(prefix: &str, key: &str) -> Option<i32> {
+    let p: i32 = key.strip_prefix(prefix)?.parse().ok()?;
+    let canonical = p >= 0 && key.len() == prefix.len() + p.to_string().len();
+    canonical.then_some(p)
+}
+
+/// Parses a member key under `prefix` (from `members_prefix`) and its value into
+/// the consumer id and its subscribed topics. Returns `None` for an invalid
+/// consumer id; invalid topic names in the value are skipped.
+pub fn parse_member(prefix: &str, key: &str, value: &str) -> Option<(String, Vec<String>)> {
+    let id = key.strip_prefix(prefix)?;
+    check_consumer_id(id).ok()?;
+    let topics = value
+        .split(',')
+        .filter(|t| validate_topic(t).is_ok())
+        .map(str::to_owned)
+        .collect();
+    Some((id.to_owned(), topics))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +174,67 @@ mod tests {
         assert!(invalid(member_key("g", "c-000000000000000g")));
         assert!(invalid(member_key("g", "a/b-0000000000000001")));
         assert!(invalid(member_key("g", "-0000000000000001")));
+    }
+
+    #[test]
+    fn prefixes_end_in_a_slash() {
+        assert_eq!(
+            members_prefix("stats").unwrap(),
+            "/mk/groups/stats/members/"
+        );
+        assert_eq!(
+            partitions_prefix("chat").unwrap(),
+            "/mk/topics/chat/partitions/"
+        );
+        assert!(invalid(members_prefix("a/b")));
+        assert!(invalid(partitions_prefix("Chat")));
+    }
+
+    #[test]
+    fn partition_keys_parse_as_numbers_and_sort_numerically() {
+        let prefix = partitions_prefix("chat").unwrap();
+        // etcd returns keys in byte order: "10" between "1" and "2".
+        let mut parts: Vec<i32> = ["0", "1", "10", "2"]
+            .iter()
+            .filter_map(|p| parse_partition_key(&prefix, &format!("{prefix}{p}")))
+            .collect();
+        parts.sort_unstable();
+        assert_eq!(parts, vec![0, 1, 2, 10]);
+    }
+
+    #[test]
+    fn partition_keys_reject_non_canonical_numbers() {
+        let prefix = partitions_prefix("chat").unwrap();
+        for bad in ["", "07", "+7", "-1", "-0", "x", "1/2", "2147483648"] {
+            let key = format!("{prefix}{bad}");
+            assert_eq!(parse_partition_key(&prefix, &key), None, "{bad:?}");
+        }
+        assert_eq!(
+            parse_partition_key(&prefix, "/mk/topics/chat2/partitions/1"),
+            None
+        );
+        let max = format!("{prefix}{}", i32::MAX);
+        assert_eq!(parse_partition_key(&prefix, &max), Some(i32::MAX));
+    }
+
+    #[test]
+    fn member_keys_parse_into_id_and_topics() {
+        let prefix = members_prefix("stats").unwrap();
+        let id = consumer_id("c", 1).unwrap();
+        let key = member_key("stats", &id).unwrap();
+        assert_eq!(
+            parse_member(&prefix, &key, "chat,Bad,,logs"),
+            Some((id.clone(), vec!["chat".to_owned(), "logs".to_owned()]))
+        );
+        assert_eq!(parse_member(&prefix, &key, ""), Some((id, vec![])));
+        assert_eq!(
+            parse_member(&prefix, &format!("{prefix}no-id"), "chat"),
+            None
+        );
+        assert_eq!(
+            parse_member(&prefix, "/mk/groups/other/members/x", "chat"),
+            None
+        );
     }
 
     #[test]
