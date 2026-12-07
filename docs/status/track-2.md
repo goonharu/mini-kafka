@@ -8,7 +8,7 @@ as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
 M2/M3: consumer groups (D13). PR #15 (`feat/client-group`) open; the
-`feat/client-rebalance` PR is open, stacked on #15; `feat/client-commit` builds on it
+`feat/client-rebalance` (#16) is open, stacked on #15; `feat/client-commit` builds on #16
 
 ## Done on main
 - M0: etcd key layout + consumer API contract `docs/contracts/etcd-keys.md` (#12, draft;
@@ -35,7 +35,7 @@ M2/M3: consumer groups (D13). PR #15 (`feat/client-group`) open; the
     `--max-txn-ops` 128)
   - `tracing` (optional, behind `group`) for warnings, e.g. each skipped malformed
     key; the app installs the subscriber (matches the broker on #14)
-- Branch `feat/client-rebalance` (PR open, stacked on #15):
+- Branch `feat/client-rebalance` (PR #16, stacked on #15):
   - owner and offset keys (etcd-keys.md §6, §7); `RebalanceFailed` added to the
     temporary `GroupError`
   - `GroupMember::rebalance`, Algorithm 1 steps 1–6 (D13, etcd-keys.md §6): read at R
