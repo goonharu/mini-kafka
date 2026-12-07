@@ -7,7 +7,9 @@
 mod assign;
 mod error;
 mod keys;
+mod membership;
 
 pub use assign::assign_range;
 pub use error::GroupError;
 pub use keys::{consumer_id, member_key, member_value, validate_name, validate_topic};
+pub use membership::{Membership, SESSION_TTL};

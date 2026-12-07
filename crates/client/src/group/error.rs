@@ -18,6 +18,15 @@ pub enum GroupError {
     InvalidName,
 }
 
+impl GroupError {
+    /// An `Etcd` error carrying only a message, for failures etcd reports as a
+    /// result rather than an error (e.g. a create-only transaction that lost).
+    pub(crate) fn etcd_msg(msg: impl Into<String>) -> Self {
+        let msg: String = msg.into();
+        GroupError::Etcd(Arc::from(Box::<dyn Error + Send + Sync>::from(msg)))
+    }
+}
+
 impl fmt::Display for GroupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -48,7 +57,7 @@ mod tests {
 
     #[test]
     fn etcd_error_keeps_its_source_and_is_clone() {
-        let e = GroupError::Etcd(Arc::from(Box::<dyn Error + Send + Sync>::from("boom")));
+        let e = GroupError::etcd_msg("boom");
         let copy = e.clone();
         assert_eq!(copy.to_string(), "etcd: boom");
         assert_eq!(copy.source().map(|s| s.to_string()), Some("boom".into()));
