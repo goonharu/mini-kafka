@@ -24,8 +24,13 @@ impl GroupSnapshot {
     /// Reads `group`'s members and the partitions of each topic in `topics` in one
     /// etcd transaction, so both come from the same revision.
     ///
-    /// Malformed keys (a bad consumer id, a non-numeric partition) are skipped.
-    /// Every member reads the same keys, so every member skips the same ones.
+    /// Malformed keys (a bad consumer id, a non-numeric partition, non-UTF-8 bytes)
+    /// are skipped with a warning. Every member reads the same keys, so every member
+    /// skips the same ones.
+    ///
+    /// One read is one transaction with a get per prefix (the members plus one per
+    /// topic), so it supports at most **127 subscribed topics**: etcd's default
+    /// `--max-txn-ops` is 128, and etcd rejects a larger read.
     pub async fn read<S: AsRef<str>>(
         client: &mut Client,
         group: &str,
@@ -91,8 +96,11 @@ impl GroupSnapshot {
 
     fn add_members(&mut self, prefix: &str, kvs: Vec<(String, String)>) {
         for (k, v) in kvs {
-            if let Some((id, topics)) = parse_member(prefix, &k, &v) {
-                self.members.insert(id, topics);
+            match parse_member(prefix, &k, &v) {
+                Some((id, topics)) => {
+                    self.members.insert(id, topics);
+                }
+                None => tracing::warn!(key = %k, "skipping malformed member key"),
             }
         }
     }
@@ -100,7 +108,13 @@ impl GroupSnapshot {
     fn add_partitions(&mut self, topic: &str, prefix: &str, kvs: &[(String, String)]) {
         let mut parts: Vec<i32> = kvs
             .iter()
-            .filter_map(|(k, _)| parse_partition_key(prefix, k))
+            .filter_map(|(k, _)| {
+                let p = parse_partition_key(prefix, k);
+                if p.is_none() {
+                    tracing::warn!(key = %k, "skipping malformed partition key");
+                }
+                p
+            })
             .collect();
         parts.sort_unstable();
         parts.dedup();
@@ -139,16 +153,18 @@ impl GroupSnapshot {
     }
 }
 
-/// The UTF-8 key/value pairs of a get response; other pairs are skipped (every key
-/// this module builds is ASCII).
+/// The UTF-8 key/value pairs of a get response; other pairs are skipped with a
+/// warning (every key and value this module writes is ASCII).
 fn text_pairs(get: &GetResponse) -> Vec<(String, String)> {
     get.kvs()
         .iter()
-        .filter_map(|kv| {
-            Some((
-                kv.key_str().ok()?.to_owned(),
-                kv.value_str().ok()?.to_owned(),
-            ))
+        .filter_map(|kv| match (kv.key_str(), kv.value_str()) {
+            (Ok(k), Ok(v)) => Some((k.to_owned(), v.to_owned())),
+            _ => {
+                let key = String::from_utf8_lossy(kv.key());
+                tracing::warn!(key = %key, "skipping key or value that is not UTF-8");
+                None
+            }
         })
         .collect()
 }

@@ -5,7 +5,7 @@ edition.workspace = true
 
 [features]
 # D7: gates only the `group/` module, so producer-only tools skip `etcd-client`.
-group = ["dep:etcd-client", "dep:tokio", "dep:getrandom"]
+group = ["dep:etcd-client", "dep:tokio", "dep:getrandom", "dep:tracing"]
 
 [dependencies]
 # group/: etcd membership, ownership and commits (D10, D13).
@@ -14,6 +14,8 @@ etcd-client = { version = "0.21", optional = true }
 tokio = { version = "1", features = ["rt", "time", "sync"], optional = true }
 # group/: the 64-bit random suffix of a consumer id (etcd-keys.md §5).
 getrandom = { version = "0.3", optional = true }
+# group/: warnings (e.g. skipped malformed keys); the app installs the subscriber.
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }

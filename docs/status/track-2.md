@@ -29,7 +29,10 @@ M1/M2: consumer groups (D13), branch `feat/client-group`
     and subscribed topics' partitions in one txn at revision R (partitions parsed and
     sorted numerically, malformed keys skipped); `GroupWatch::after` watches those
     prefixes from R+1 on one stream; a canceled watch (e.g. compaction) is an error
-    so the caller re-reads
+    so the caller re-reads; at most 127 subscribed topics per read (etcd
+    `--max-txn-ops` 128)
+  - `tracing` (optional, behind `group`) for warnings, e.g. each skipped malformed
+    key; the app installs the subscriber (matches the broker on #14)
 - Next: release, claims and conflict back-off (Algorithm 1 steps 2–5), wired to
   `assign_range`. Rejoin after a lost lease comes with them.
 
