@@ -25,8 +25,13 @@ M1/M2: consumer groups (D13), branch `feat/client-group`
   - temporary `group::GroupError` (`Etcd`, `InvalidName`) standing in for the shared
     `ClientError`; swapped once #6 lands `error.rs` on `main`. At the swap, map a
     `getrandom` failure in `Membership::join` (now `Etcd`) to a fitting `ClientError` variant
-- Next: the one-revision read + watch (Algorithm 1 step 1), then claims and release.
-  Rejoin after a lost lease comes with Algorithm 1.
+  - Algorithm 1 step 1 (D13, etcd-keys.md §6): `GroupSnapshot::read` gets members
+    and subscribed topics' partitions in one txn at revision R (partitions parsed and
+    sorted numerically, malformed keys skipped); `GroupWatch::after` watches those
+    prefixes from R+1 on one stream; a canceled watch (e.g. compaction) is an error
+    so the caller re-reads
+- Next: release, claims and conflict back-off (Algorithm 1 steps 2–5), wired to
+  `assign_range`. Rejoin after a lost lease comes with them.
 
 ## Ready for other tracks to use
 - nothing yet
