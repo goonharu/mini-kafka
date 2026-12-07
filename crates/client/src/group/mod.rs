@@ -8,6 +8,7 @@ mod assign;
 mod error;
 mod keys;
 mod membership;
+mod rebalance;
 mod snapshot;
 mod watch;
 
@@ -18,5 +19,6 @@ pub use keys::{
     parse_member, parse_partition_key, partitions_prefix, validate_name, validate_topic,
 };
 pub use membership::{Membership, SESSION_TTL};
+pub use rebalance::{Assignment, GroupMember, OwnedPartition};
 pub use snapshot::GroupSnapshot;
 pub use watch::GroupWatch;
