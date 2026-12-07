@@ -9,6 +9,7 @@ mod error;
 mod keys;
 mod membership;
 mod snapshot;
+mod watch;
 
 pub use assign::assign_range;
 pub use error::GroupError;
@@ -18,3 +19,4 @@ pub use keys::{
 };
 pub use membership::{Membership, SESSION_TTL};
 pub use snapshot::GroupSnapshot;
+pub use watch::GroupWatch;
