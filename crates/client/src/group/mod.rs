@@ -8,6 +8,7 @@ mod assign;
 mod error;
 mod keys;
 mod membership;
+mod snapshot;
 
 pub use assign::assign_range;
 pub use error::GroupError;
@@ -16,3 +17,4 @@ pub use keys::{
     partitions_prefix, validate_name, validate_topic,
 };
 pub use membership::{Membership, SESSION_TTL};
+pub use snapshot::GroupSnapshot;
