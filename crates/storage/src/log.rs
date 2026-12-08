@@ -26,13 +26,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use bytes::Bytes;
+use mk_protocol::assign_offsets;
+use mk_protocol::message::LOG_OVERHEAD;
 use tokio::sync::watch;
 
 use crate::config::LogConfig;
 use crate::error::{Result, StorageError};
 use crate::index::{IndexView, OffsetIndex};
 use crate::segment::{self, LOG_EXTENSION, Segment};
-use crate::stamp::{LOG_OVERHEAD, OffsetStamper, read_header};
 
 /// Result of a successful [`Log::append`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +123,6 @@ impl Writer {
 pub struct Log {
     dir: PathBuf,
     config: LogConfig,
-    stamper: Arc<dyn OffsetStamper>,
     writer: Mutex<Writer>,
     end: RwLock<Arc<LogEnd>>,
     /// New-data notifier (§10): holds the high watermark, changed after each
@@ -144,12 +144,9 @@ impl Log {
     /// Creates a new, empty log in `dir` (created if missing), starting at
     /// offset 0.
     ///
-    /// `stamper` validates produced sets and writes offsets into them (§4;
-    /// temporary seam, see [`OffsetStamper`]).
-    ///
     /// Fails with `RecoveryNotSupported` if `dir` already holds segments:
     /// reopening a log needs crash recovery (§9, milestone M3).
-    pub fn create(dir: &Path, config: LogConfig, stamper: Arc<dyn OffsetStamper>) -> Result<Log> {
+    pub fn create(dir: &Path, config: LogConfig) -> Result<Log> {
         config.validate()?;
         fs::create_dir_all(dir)?;
         for entry in fs::read_dir(dir)? {
@@ -178,7 +175,6 @@ impl Log {
         Ok(Log {
             dir: dir.to_path_buf(),
             config,
-            stamper,
             writer: Mutex::new(writer),
             end: RwLock::new(end),
             new_data,
@@ -229,8 +225,10 @@ impl Log {
 
     /// Appends a produced message set (§4) and returns the offsets it got.
     ///
-    /// Validates and stamps offsets through the stamper, rejects any message
-    /// above `max_message_bytes`, rolls to a new segment if the set would not
+    /// Validates every message and stamps offsets with
+    /// `mk_protocol::assign_offsets` (D4), under the writer lock; any invalid
+    /// message rejects the whole set with `CorruptMessage` (error code 2).
+    /// Then rejects any message above `max_message_bytes`, rolls to a new segment if the set would not
     /// fit in the active one (§6), writes the set, updates the index and
     /// publishes the new end. Readers see the messages as soon as this
     /// returns (§6; no fsync of the active segment, see open question 1).
@@ -242,10 +240,11 @@ impl Log {
         let mut guard = self.lock_writer()?;
         let w = &mut *guard;
         let base_offset = w.next_offset;
-        let count = self
-            .stamper
-            .stamp(message_set, base_offset)
-            .map_err(StorageError::CorruptMessage)?;
+        // Byte range of each message within the set, from the same pass that
+        // validated and stamped it: no second parse for the index.
+        let ranges =
+            assign_offsets(message_set, base_offset).map_err(StorageError::CorruptMessage)?;
+        let count = ranges.len();
         if count == 0 {
             return Ok(AppendInfo {
                 base_offset,
@@ -253,9 +252,8 @@ impl Log {
                 count: 0,
             });
         }
-        let bounds = message_bounds(message_set, base_offset, count)?;
-        for &(_, len) in &bounds {
-            check_message_size(len, self.config.max_message_bytes)?;
+        for range in &ranges {
+            check_message_size(range.len() as u64, self.config.max_message_bytes)?;
         }
         if needs_roll(
             w.segment.size(),
@@ -268,7 +266,8 @@ impl Log {
         let segment_mark = w.segment.size();
         let index_mark = w.index.mark();
         let position = w.segment.append(message_set)?;
-        for (offset, &(start, len)) in (base_offset..).zip(&bounds) {
+        for (offset, range) in (base_offset..).zip(&ranges) {
+            let (start, len) = (range.start as u64, range.len() as u64);
             if let Err(err) = w.index.on_append(offset, position + start, len) {
                 w.index.rollback(index_mark);
                 w.segment.truncate(segment_mark);
@@ -403,30 +402,6 @@ impl Log {
     }
 }
 
-/// Start (within the set) and length of each message of a stamped set, and
-/// a check that the offsets are the ones just stamped.
-fn message_bounds(set: &[u8], base_offset: i64, count: usize) -> Result<Vec<(u64, u64)>> {
-    let mut bounds = Vec::with_capacity(count);
-    let mut pos = 0usize;
-    for expected in (base_offset..).take(count) {
-        let (offset, size) = set
-            .get(pos..)
-            .and_then(read_header)
-            .ok_or_else(|| stamper_bug("message header past the end of the set"))?;
-        let size = usize::try_from(size).map_err(|_| stamper_bug("negative size"))?;
-        if offset != expected {
-            return Err(stamper_bug("offsets not stamped consecutively"));
-        }
-        let len = LOG_OVERHEAD + size;
-        bounds.push((pos as u64, len as u64));
-        pos += len;
-    }
-    if pos != set.len() {
-        return Err(stamper_bug("message count does not cover the whole set"));
-    }
-    Ok(bounds)
-}
-
 /// The size-based roll rule (§6): roll when the next set would push the
 /// active segment past `segment_bytes`. An empty segment never rolls, so a set
 /// bigger than `segment_bytes` gets a segment of its own instead of looping;
@@ -486,8 +461,12 @@ fn find_message(seg: &SegmentView, offset: i64) -> Result<(u64, u64)> {
     )))
 }
 
-fn stamper_bug(msg: &str) -> StorageError {
-    StorageError::CorruptMessage(format!("offset stamper broke its contract: {msg}").into())
+/// Reads the `offset` and `size` fields at the start of `bytes`. `None` if
+/// fewer than [`LOG_OVERHEAD`] bytes are given.
+fn read_header(bytes: &[u8]) -> Option<(i64, i32)> {
+    let offset = i64::from_be_bytes(bytes.get(..8)?.try_into().ok()?);
+    let size = i32::from_be_bytes(bytes.get(8..LOG_OVERHEAD)?.try_into().ok()?);
+    Some((offset, size))
 }
 
 fn corrupt_log(msg: String) -> StorageError {
@@ -497,12 +476,13 @@ fn corrupt_log(msg: String) -> StorageError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stamp::testing::{FakeStamper, encode_message, message_set};
+    use crate::testing::{break_crc, encode_message, message_set, set_magic};
+    use mk_protocol::{DecodeError, decode_message_set};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
     fn new_log(dir: &Path, config: LogConfig) -> Log {
-        Log::create(dir, config, Arc::new(FakeStamper)).unwrap()
+        Log::create(dir, config).unwrap()
     }
 
     /// Dense index (one entry per ~2 test messages) so lookups are exercised.
@@ -514,22 +494,14 @@ mod tests {
         }
     }
 
-    /// Decodes whole messages from a read: (offset, value). Stops at a
-    /// partial tail, like a client does.
+    /// Decodes whole messages from a read with the client's decoder (CRC
+    /// and magic checked): (offset, value). Drops a partial tail.
     fn decode(bytes: &[u8]) -> Vec<(i64, Vec<u8>)> {
-        let mut out = Vec::new();
-        let mut pos = 0;
-        while let Some((offset, size)) = bytes.get(pos..).and_then(read_header) {
-            let end = pos + LOG_OVERHEAD + size as usize;
-            let Some(msg) = bytes.get(pos..end) else {
-                break;
-            };
-            // value length at 30..34, value from 34 (key is null in tests).
-            let vlen = i32::from_be_bytes(msg[30..34].try_into().unwrap()) as usize;
-            out.push((offset, msg[34..34 + vlen].to_vec()));
-            pos = end;
-        }
-        out
+        decode_message_set(Bytes::copy_from_slice(bytes))
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.offset, m.value.unwrap().to_vec()))
+            .collect()
     }
 
     fn read_all(log: &Log, offset: i64) -> Vec<(i64, Vec<u8>)> {
@@ -553,7 +525,7 @@ mod tests {
     fn create_refuses_existing_segments() {
         let dir = tempfile::tempdir().unwrap();
         drop(new_log(dir.path(), LogConfig::default()));
-        let err = Log::create(dir.path(), LogConfig::default(), Arc::new(FakeStamper)).unwrap_err();
+        let err = Log::create(dir.path(), LogConfig::default()).unwrap_err();
         assert!(
             matches!(err, StorageError::RecoveryNotSupported(_)),
             "{err}"
@@ -567,7 +539,7 @@ mod tests {
             index_interval_bytes: 0,
             ..Default::default()
         };
-        let err = Log::create(dir.path(), config, Arc::new(FakeStamper)).unwrap_err();
+        let err = Log::create(dir.path(), config).unwrap_err();
         assert!(matches!(err, StorageError::InvalidConfig(_)));
     }
 
@@ -686,20 +658,72 @@ mod tests {
         assert_eq!(log.read(1, 100).unwrap().len, 0); // == high watermark
     }
 
-    #[test]
-    fn corrupt_set_is_rejected_and_log_unchanged() {
+    /// Appends `bad` after one good message and checks the whole set is
+    /// rejected with `expected`, nothing written, `bad` itself untouched.
+    fn assert_rejected(mut bad: Vec<u8>, expected: DecodeError) {
         let dir = tempfile::tempdir().unwrap();
         let log = new_log(dir.path(), LogConfig::default());
+        let mut rx = log.subscribe();
         log.append(&mut message_set(&[b"ok"])).unwrap();
-        let mut bad = message_set(&[b"x", b"y"]);
-        let last = bad.len() - 1;
-        bad[last] ^= 1;
+        rx.borrow_and_update();
+        let before = bad.clone();
+
         let err = log.append(&mut bad).unwrap_err();
+        assert!(
+            matches!(&err, StorageError::CorruptMessage(e) if *e == expected),
+            "{err}"
+        );
         assert_eq!(err.error_code(), 2);
+        assert_eq!(bad, before, "offsets were stamped into a rejected set");
         assert_eq!(log.high_watermark(), 1);
-        assert_eq!(log.lock_writer().unwrap().segment.size(), {
+        assert_eq!(
+            log.lock_writer().unwrap().segment.size(),
             encode_message(None, Some(b"ok")).len() as u64
-        });
+        );
+        assert!(!rx.has_changed().unwrap());
+        assert_eq!(read_all(&log, 0), [(0, b"ok".to_vec())]);
+    }
+
+    #[test]
+    fn bad_crc_rejects_the_whole_set() {
+        let mut bad = message_set(&[b"x", b"y"]);
+        break_crc(&mut bad); // second message
+        let last = encode_message(None, Some(b"y"));
+        // stored CRC unchanged, computed over the flipped value
+        let stored = u32::from_be_bytes(last[12..16].try_into().unwrap());
+        let mut flipped = last[16..].to_vec();
+        *flipped.last_mut().unwrap() ^= 1;
+        let computed = crc32fast::hash(&flipped);
+        assert_rejected(bad, DecodeError::CrcMismatch { stored, computed });
+    }
+
+    #[test]
+    fn wrong_magic_rejects_the_whole_set() {
+        let mut bad = message_set(&[b"x", b"y"]);
+        let second = encode_message(None, Some(b"x")).len();
+        set_magic(&mut bad, second, 0); // Kafka's v0 layout: not ours (D2)
+        assert_rejected(bad, DecodeError::UnsupportedMagic(0));
+    }
+
+    #[test]
+    fn partial_tail_rejects_the_whole_set() {
+        let mut bad = message_set(&[b"x", b"y"]);
+        bad.truncate(bad.len() - 3);
+        let left = encode_message(None, Some(b"y")).len() - 3;
+        assert_rejected(bad, DecodeError::PartialMessage { len: left });
+    }
+
+    #[test]
+    fn stored_messages_are_magic_1_with_stamped_offsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), LogConfig::default());
+        log.append(&mut message_set(&[b"a"])).unwrap();
+        log.append(&mut message_set(&[b"b", b"c"])).unwrap();
+        let bytes = log.read(0, u32::MAX).unwrap().read_bytes().unwrap();
+        let messages = decode_message_set(bytes.clone()).unwrap();
+        let offsets: Vec<i64> = messages.iter().map(|m| m.offset).collect();
+        assert_eq!(offsets, [0, 1, 2]);
+        assert_eq!(bytes[LOG_OVERHEAD + 4], mk_protocol::message::MAGIC);
     }
 
     #[test]
@@ -943,8 +967,7 @@ mod tests {
         let log = new_log(dir.path(), three_per_segment());
         append_n(&log, 0, 3); // segment 0 is full
         let mut bad = message_set(&[b"xxxx"]);
-        let last = bad.len() - 1;
-        bad[last] ^= 1;
+        break_crc(&mut bad);
         assert_eq!(log.append(&mut bad).unwrap_err().error_code(), 2);
         assert_eq!(segment_bases(&log), [0]);
         assert!(
@@ -1019,8 +1042,7 @@ mod tests {
 
         log.append(&mut []).unwrap();
         let mut bad = message_set(&[b"xxxx"]);
-        let last = bad.len() - 1;
-        bad[last] ^= 1;
+        break_crc(&mut bad);
         log.append(&mut bad).unwrap_err();
         assert!(!rx.has_changed().unwrap());
 

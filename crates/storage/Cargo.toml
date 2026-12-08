@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 bytes = "1"
+mk-protocol = { path = "../protocol" }
 tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]

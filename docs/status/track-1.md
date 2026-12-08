@@ -20,8 +20,8 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
   sparse index, `Log`, roll by size), #10 (`LogManager`, D9 topic names), #11 (notifier).
   - [x] segment files: `{base_offset:020}.log` naming, create/open, append, read by position
   - [x] sparse offset index: 8-byte `.index` entries every `index_interval_bytes`, lookup
-  - [x] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
-    (lock-free readers over a pre-allocated index buffer)
+  - [x] `Log`: append, read → `ReadSlice`, `LogEnd` snapshot (lock-free readers over a
+    pre-allocated index buffer)
   - [x] segment roll by size (sealed segment fsynced at roll; `segment_ms` roll is M3)
   - [x] `LogManager`: one per broker, `data_dir/<topic>-<partition>/`, `get`,
     `get_or_create`, topic-name check in `validate_topic_name`, lowercase
@@ -49,9 +49,15 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     (leader `none` once a broker stops).
   - [ ] **Produce, Fetch, ListOffsets answer error -1 (UNKNOWN)** for now (TODO in
     `dispatch.rs`), until storage is wired in on `feat/broker-storage`.
+- Storage on `feat/broker-storage`:
+  - [x] real offsets (D4): `Log::append` calls `mk_protocol::assign_offsets` directly
+    and indexes from the byte ranges it returns (one parse per set). The
+    `OffsetStamper` seam, `StampError` and `message_bounds` are gone;
+    `StorageError::CorruptMessage` holds `mk_protocol::DecodeError` (error code 2).
+    `LogManager::open(data_dir, config)` and `Log::create(dir, config)`. Test messages
+    are built with `mk-protocol` (MAGIC = 1); reject tests use a bad CRC, magic 0 and a
+    partial tail.
 - M3 follow-ups (noted, not fixed yet):
-  - Produce parses every set twice (stamper, then `message_bounds`): once the real
-    `assign_offsets` is in, have the stamper return the message bounds.
   - `find_message` does one 12-byte `pread` per message while scanning: read the whole
     scan window (index entry → target, ~`index_interval_bytes`) in one `pread`.
   - A sealed segment keeps its full pre-allocated index buffer (`segment_bytes /
@@ -86,6 +92,6 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
 
 ## Contract change requests
 - storage.md §11 (draft): `LogManager::open` takes `data_dir` as its own argument
-  (`open(data_dir, config, stamper)`), not inside `LogConfig`. Owner decision
-  2026-12-06. Update §11 (and drop `data_dir` from the §12 per-log table) when the
+  and no stamper (`open(data_dir, config)`), not inside `LogConfig`; `Log::append`
+  calls `assign_offsets` itself (D4). Owner decisions 2026-12-06 and 2026-12-08. Update §11 (and drop `data_dir` from the §12 per-log table) when the
   contract goes from draft to decided after M0.

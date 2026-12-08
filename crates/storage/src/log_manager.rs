@@ -18,7 +18,6 @@ use std::sync::{Arc, RwLock};
 use crate::config::LogConfig;
 use crate::error::{Result, StorageError};
 use crate::log::Log;
-use crate::stamp::OffsetStamper;
 
 /// Longest allowed topic name, in bytes (storage.md §13, open question 6).
 pub const MAX_TOPIC_NAME_LEN: usize = 200;
@@ -72,7 +71,6 @@ pub fn parse_partition_dir_name(name: &str) -> Option<(&str, i32)> {
 pub struct LogManager {
     data_dir: PathBuf,
     config: LogConfig,
-    stamper: Arc<dyn OffsetStamper>,
     logs: RwLock<HashMap<(String, i32), Arc<Log>>>,
 }
 
@@ -89,16 +87,12 @@ impl std::fmt::Debug for LogManager {
 
 impl LogManager {
     /// Opens `data_dir` (created if missing). Every log it creates uses
-    /// `config` and `stamper`.
+    /// `config`.
     ///
     /// Fails with `RecoveryNotSupported` if `data_dir` already holds a
     /// partition directory: reopening logs is crash recovery (§9, milestone
     /// M3). Other entries (stray files, unrelated directories) are ignored.
-    pub fn open(
-        data_dir: &Path,
-        config: LogConfig,
-        stamper: Arc<dyn OffsetStamper>,
-    ) -> Result<LogManager> {
+    pub fn open(data_dir: &Path, config: LogConfig) -> Result<LogManager> {
         config.validate()?;
         fs::create_dir_all(data_dir)?;
         for entry in fs::read_dir(data_dir)? {
@@ -117,7 +111,6 @@ impl LogManager {
         Ok(LogManager {
             data_dir: data_dir.to_path_buf(),
             config,
-            stamper,
             logs: RwLock::new(HashMap::new()),
         })
     }
@@ -161,11 +154,7 @@ impl LogManager {
             return Ok(Arc::clone(log));
         }
         let dir = self.data_dir.join(partition_dir_name(topic, partition));
-        let log = Arc::new(Log::create(
-            &dir,
-            self.config.clone(),
-            Arc::clone(&self.stamper),
-        )?);
+        let log = Arc::new(Log::create(&dir, self.config.clone())?);
         logs.insert((topic.to_owned(), partition), Arc::clone(&log));
         Ok(log)
     }
@@ -180,11 +169,11 @@ impl LogManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stamp::testing::{FakeStamper, message_set};
+    use crate::testing::message_set;
     use std::thread;
 
     fn open(dir: &Path) -> LogManager {
-        LogManager::open(dir, LogConfig::default(), Arc::new(FakeStamper)).unwrap()
+        LogManager::open(dir, LogConfig::default()).unwrap()
     }
 
     #[test]
@@ -205,7 +194,7 @@ mod tests {
             segment_bytes: 0,
             ..Default::default()
         };
-        let err = LogManager::open(tmp.path(), config, Arc::new(FakeStamper)).unwrap_err();
+        let err = LogManager::open(tmp.path(), config).unwrap_err();
         assert!(matches!(err, StorageError::InvalidConfig(_)));
     }
 
@@ -308,8 +297,7 @@ mod tests {
         mgr.get_or_create("chat", 1).unwrap();
         drop(mgr);
 
-        let err =
-            LogManager::open(tmp.path(), LogConfig::default(), Arc::new(FakeStamper)).unwrap_err();
+        let err = LogManager::open(tmp.path(), LogConfig::default()).unwrap_err();
         assert!(
             matches!(err, StorageError::RecoveryNotSupported(_)),
             "{err}"

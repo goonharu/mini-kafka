@@ -4,11 +4,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
-/// Boxed error from the offset stamper (see [`crate::OffsetStamper`]).
-///
-/// Becomes `mk_protocol::DecodeError` once the protocol codec is merged and
-/// the real `assign_offsets` replaces the stamper seam.
-pub type StampError = Box<dyn Error + Send + Sync>;
+use mk_protocol::DecodeError;
 
 /// Everything a storage call can fail with.
 #[derive(Debug)]
@@ -22,9 +18,10 @@ pub enum StorageError {
         /// The high watermark (next offset to be written).
         end: i64,
     },
-    /// A produced message set failed validation (CRC, `size`, `magic`, or a
-    /// partial message).
-    CorruptMessage(StampError),
+    /// A produced message set failed `mk_protocol::assign_offsets` (CRC,
+    /// `size`, `magic`, `attributes`, or a partial message). Nothing was
+    /// appended.
+    CorruptMessage(DecodeError),
     /// One message is larger than `max_message_bytes`.
     MessageTooLarge {
         /// The message's size including its 12-byte header.
@@ -84,7 +81,7 @@ impl fmt::Display for StorageError {
 impl Error for StorageError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            StorageError::CorruptMessage(e) => Some(e.as_ref()),
+            StorageError::CorruptMessage(e) => Some(e),
             StorageError::Io(e) => Some(e),
             _ => None,
         }
@@ -115,7 +112,13 @@ mod tests {
                 },
                 1,
             ),
-            (StorageError::CorruptMessage("bad crc".into()), 2),
+            (
+                StorageError::CorruptMessage(DecodeError::CrcMismatch {
+                    stored: 1,
+                    computed: 2,
+                }),
+                2,
+            ),
             (StorageError::MessageTooLarge { size: 2, max: 1 }, 10),
             (StorageError::InvalidConfig("x".into()), -1),
             (StorageError::InvalidName("x".into()), -1),
