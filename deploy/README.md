@@ -16,7 +16,7 @@ start from a clean cluster:
 ```sh
 alias dc='docker compose -f deploy/compose.yaml'   # in every terminal, from the repo root
 dc build
-dc down                                            # forget any earlier run
+dc down                                            # forget any earlier run (see Reset below)
 ```
 
 Open three terminals: **T1** consumer, **T2** producer, **T3** commands and stats.
@@ -85,7 +85,16 @@ Esc or Ctrl-C leaves the chat.
 in Compose: several stats instances split the partitions (Algorithm 1, D13), then one is
 killed and the rest take over from the committed offsets.
 
-**Reset between rehearsals:** `dc down`, then `dc up -d`. Nothing is kept (no volumes).
+**Reset between rehearsals:** close every chat and `mk consume` window first (Esc or
+Ctrl-C), then `dc down` and `dc up -d`. Nothing is kept (no volumes), so the chat history
+starts empty again. A `dc run` container that is still open survives `dc down` (even with
+`--profile tools` or `--remove-orphans`) and keeps the network busy ("Resource is still in
+use"). If one is stuck, remove everything of the project, then `dc down` again:
+
+```sh
+docker rm -f $(docker ps -aq --filter label=com.docker.compose.project=mini-kafka)
+dc down
+```
 
 ## How it fits together
 
