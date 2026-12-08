@@ -37,8 +37,8 @@ async fn main() -> ExitCode {
 async fn run() -> Result<()> {
     let config: Config = Args::parse().into_config()?;
     broker_id::check_or_write_broker_id(&config.data_dir, config.broker_id)?;
-    // Refuses a data dir that already holds partition logs: reopening them
-    // is not built yet (PLAN §5 stretch 2), so a restart needs a fresh dir.
+    // Reopens the partition logs already in data_dir (torn tails truncated);
+    // one that fails to reopen fails alone and answers -1.
     let logs = Arc::new(LogManager::open(&config.data_dir, LogConfig::default())?);
     tracing::info!(
         broker_id = config.broker_id,

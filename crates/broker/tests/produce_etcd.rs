@@ -167,3 +167,73 @@ async fn racing_first_produces_share_one_log() {
     assert!(opened.iter().all(|l| Arc::ptr_eq(l, &log)));
     cleanup(&mut client, &root).await;
 }
+
+/// After a restart: reopened partitions are checked against etcd once.
+/// Ours → offsets continue; placed elsewhere → 6; topic gone from etcd → 3;
+/// failed to reopen → -1. No reopened file is touched by a refusal.
+#[tokio::test]
+#[ignore = "needs etcd: set ETCD_ENDPOINTS"]
+async fn reopened_partitions_are_checked_against_etcd_once() {
+    let mut client = etcd().await;
+    let root = setup(&mut client, "reopen").await; // chat: 0 on ME, 1 on broker 2
+    client
+        .put(
+            format!("{root}topics/chat/partitions/2"),
+            ME.to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    // Before the restart: four logs with two messages each.
+    let logs = LogManager::open(dir.path(), LogConfig::default()).unwrap();
+    for (topic, partition) in [("chat", 0), ("chat", 1), ("chat", 2), ("gone", 0)] {
+        let log = logs.get_or_create(topic, partition).unwrap();
+        for value in [b"one", b"two"] {
+            let Request::Produce(req) = produce(topic, partition, value) else {
+                unreachable!()
+            };
+            log.append(&mut req.message_set.clone()).unwrap();
+        }
+    }
+    drop(logs);
+    // chat-2 is corrupted before its tail: it fails to reopen.
+    let corrupt = dir.path().join("chat-2/00000000000000000000.log");
+    let mut bytes = std::fs::read(&corrupt).unwrap();
+    bytes[20] ^= 1;
+    std::fs::write(&corrupt, &bytes).unwrap();
+    let before: Vec<Vec<u8>> = ["chat-1", "gone-0"]
+        .iter()
+        .map(|d| std::fs::read(dir.path().join(d).join("00000000000000000000.log")).unwrap())
+        .collect();
+
+    // The restart.
+    let logs = Arc::new(LogManager::open(dir.path(), LogConfig::default()).unwrap());
+    let cluster = Cluster::with_root(client.clone(), &root);
+    let d = Dispatcher::new(
+        cluster.clone(),
+        Partitions::new(ME, cluster, Arc::clone(&logs)),
+    );
+
+    let r = answer(&d, produce("chat", 0, b"three")).await;
+    assert_eq!((r.error, r.base_offset), (ErrorCode::None, 2));
+    let r = answer(&d, produce("chat", 1, b"x")).await;
+    assert_eq!(r.error, ErrorCode::NotLeaderForPartition);
+    let r = answer(&d, produce("gone", 0, b"x")).await;
+    assert_eq!(r.error, ErrorCode::UnknownTopicOrPartition);
+    let r = answer(&d, produce("chat", 2, b"x")).await;
+    assert_eq!(r.error, ErrorCode::Unknown);
+
+    // Refused partitions: files untouched, logs still not appended to.
+    for (d_name, old) in ["chat-1", "gone-0"].iter().zip(&before) {
+        let now = std::fs::read(dir.path().join(d_name).join("00000000000000000000.log")).unwrap();
+        assert_eq!(&now, old, "{d_name}");
+    }
+    assert_eq!(std::fs::read(&corrupt).unwrap(), bytes);
+
+    // Confirmed once: chat-0 keeps serving even with the placement gone.
+    cleanup(&mut client, &root).await;
+    let r = answer(&d, produce("chat", 0, b"four")).await;
+    assert_eq!((r.error, r.base_offset), (ErrorCode::None, 3));
+}

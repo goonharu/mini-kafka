@@ -129,7 +129,12 @@ impl LogManager {
                         topic, partition, error = %e,
                         "cannot reopen partition log; it answers errors until fixed and restarted"
                     );
-                    failed.insert(key, e.to_string());
+                    // Keep the bare cause: get_or_create wraps it in Io again.
+                    let reason = match &e {
+                        StorageError::Io(io) => io.to_string(),
+                        other => other.to_string(),
+                    };
+                    failed.insert(key, reason);
                 }
             }
         }
@@ -377,6 +382,11 @@ mod tests {
         assert!(matches!(err, StorageError::Io(_)), "{err}");
         assert_eq!(err.error_code(), -1);
         assert!(err.to_string().contains("failed to reopen"), "{err}");
+        assert_eq!(
+            err.to_string().matches("storage I/O error").count(),
+            1,
+            "{err}"
+        );
         // Nothing was created over the old files, which are untouched.
         assert_eq!(fs::read(&segment).unwrap(), bytes);
         assert!(mgr.get("chat", 1).is_none());
