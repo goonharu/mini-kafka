@@ -81,9 +81,45 @@ Type in either one; both windows show the line a moment later. Point out:
 
 Esc or Ctrl-C leaves the chat.
 
-**3–4. Consumer group** (Track 2, `apps/stats`): steps go here once the stats service is
-in Compose: several stats instances split the partitions (Algorithm 1, D13), then one is
-killed and the rest take over from the committed offsets.
+**3. Consumer group: two stats instances split the topic** (Track 2, `apps/stats`; needs
+`stats-1` and `stats-2` from `feat/deploy-stats`). Both started with `dc up -d` and joined
+the group `stats`. Each prints per-room counts and each partition's lag every 5 s, and
+commits.
+
+```sh
+dc logs -f stats-1 stats-2                  # T3: "owns 3 partitions ... chat/0 chat/1 chat/2"
+```
+
+Type a few `roomN:` lines into T2's producer and watch the counts and lag move. Point
+out:
+
+- **Algorithm 1 of the Kafka paper** (D13): each member reads the group at one etcd
+  revision, computes its range, and claims its partitions with create-only owner keys
+  on its lease. No leader decides; etcd's transactions settle any race.
+- **Lag = high watermark − next offset** (D3): logical offsets make lag a count of
+  messages.
+- Several groups read one log independently: the chat clients and `mk consume` read the
+  same `chat` topic without any group (P4).
+
+**4. Kill a member: the other takes over from the committed offsets** (T3, in a second
+window next to the logs).
+
+```sh
+dc stop stats-1     # clean leave: stats-2 "owns 6 partitions" at once
+dc start stats-1    # rejoins with a new id: back to 3 and 3
+dc kill stats-2     # crash: stats-1 takes over after the 10 s lease expires
+```
+
+- **`stop`** sends SIGTERM: the member commits, revokes its lease (its owner keys go
+  with it), and the watch tells the other member at once.
+- **`kill`** gives no warning: the owner keys stay until the 10 s lease expires, then the
+  survivor rebalances. That is the failure detector (etcd leases instead of the paper's
+  ZooKeeper ephemeral nodes).
+- **Nothing is counted twice:** the survivor starts each partition it takes over at the
+  committed offset (D3, guarded commits D13). Messages read but not yet committed would
+  be read again: at-least-once (P3).
+
+Bring it back with `dc start stats-2`.
 
 **Reset between rehearsals:** close every chat and `mk consume` window first (Esc or
 Ctrl-C), then `dc down` and `dc up -d`. Nothing is kept (no volumes), so the chat history
