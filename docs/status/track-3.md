@@ -11,9 +11,9 @@ M1 protocol codec and producer, M2 `mk` CLI, M3 Docker Compose: on main.
 `mk consume` (assign mode): in review (#20).
 
 ## Done on main
-- protocol contract draft (`docs/contracts/protocol.md`, #3). Still a draft: it says
-  magic 0 and allows uppercase topic names. DECISIONS.md wins until it moves to decided
-  on Wednesday (W6, PLAN §6).
+- protocol contract (`docs/contracts/protocol.md`, #3): on main still a draft (magic 0,
+  uppercase topic names). Moved to decided on branch `docs/protocol-decided`, in review
+  (PLAN §6): D1–D6 and D8–D12 written in, the nine open questions answered.
 - `mk-protocol` codec (#4): every contract section §1–11, including CreateTopic (D11),
   plus broker helpers `assign_offsets` (D4, returns each message's byte range),
   `FetchResponse::encode_frame_prefix` (sendfile path) and `CreateTopicRequest::validate`.
