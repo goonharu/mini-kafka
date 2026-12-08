@@ -27,6 +27,8 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     `get_or_create`, topic-name check in `validate_topic_name`, lowercase
     `[a-z0-9._-]`, 1-200 chars, not `.`/`..` (D9). Refuses an existing data dir until
     crash recovery (M3).
+  - [x] new-data notifier: `Log::subscribe()` → `tokio::sync::watch::Receiver<i64>`
+    holding the high watermark, for the broker's long-poll Fetch (§10).
 - Broker on `feat/broker-server` (#14, from `main`):
   - [x] settings (flags with env fallbacks) and `data_dir/broker.id` check
   - [x] etcd registration (D12): `/mk/brokers/<id>` on a 10 s lease, create-only, keep-alive
