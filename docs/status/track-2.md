@@ -1,5 +1,5 @@
 # Track 2: Coordination & Groups
-Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-07
+Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-08
 
 Paths: `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver`
 
@@ -7,14 +7,15 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M1/M2: consumer groups (D13), branch `feat/client-group`
+M2: consumer groups (D13). PR #15 (`feat/client-group`) open; `feat/client-rebalance`
+builds on it
 
 ## Done on main
 - M0: etcd key layout + consumer API contract `docs/contracts/etcd-keys.md` (#12, draft;
   DECISIONS.md D7, D10, D13, D14 win where they differ)
 
 ## In progress
-- Branch `feat/client-group`:
+- Branch `feat/client-group` (PR #15):
   - `group` Cargo feature in `mk-client` (D7), off by default, gating only `group/`
     (`etcd-client`, `tokio`, `getrandom`)
   - range assignment `assign_range` as a pure function (D13, etcd-keys.md §6 step 3)
@@ -22,7 +23,8 @@ M1/M2: consumer groups (D13), branch `feat/client-group`
   - `Membership`: member key create-only on a 10 s lease, keep-alive every TTL/3,
     a "lease lost" signal, lease revoked on `close` (etcd-keys.md §5); etcd tests are
     `#[ignore]` and read `ETCD_ENDPOINTS`
-  - temporary `group::GroupError` (`Etcd`, `InvalidName`) standing in for the shared
+  - temporary `group::GroupError` (`Etcd`, `InvalidName`; `RebalanceFailed` on
+    `feat/client-rebalance`) standing in for the shared
     `ClientError`; swapped once #6 lands `error.rs` on `main`. At the swap, map a
     `getrandom` failure in `Membership::join` (now `Etcd`) to a fitting `ClientError` variant
   - Algorithm 1 step 1 (D13, etcd-keys.md §6): `GroupSnapshot::read` gets members
@@ -33,8 +35,19 @@ M1/M2: consumer groups (D13), branch `feat/client-group`
     `--max-txn-ops` 128)
   - `tracing` (optional, behind `group`) for warnings, e.g. each skipped malformed
     key; the app installs the subscriber (matches the broker on #14)
-- Next: release, claims and conflict back-off (Algorithm 1 steps 2–5), wired to
-  `assign_range`. Rejoin after a lost lease comes with them.
+- Branch `feat/client-rebalance` (on top of `feat/client-group`):
+  - owner and offset keys (etcd-keys.md §6, §7); `RebalanceFailed` added to the
+    temporary `GroupError`
+  - `GroupMember::rebalance`, Algorithm 1 steps 1–6 (D13, etcd-keys.md §6): read at R
+    and watch from R+1; release this member's owner keys (lease-compared deletes, no
+    commit); compute with `assign_range`; claim each partition create-only on the
+    member lease; on conflict release, wait 100–500 ms and retry from the read (each
+    round re-reads and watches again, so a member with a stale view catches up, #16
+    review); after 10 failed
+    rounds close (revoke the lease) and return `RebalanceFailed`; on success return
+    the owned partitions with their committed offsets (`None` = never committed)
+- Next: guarded commits (D13, etcd-keys.md §7), rejoin after a lost lease, then the
+  consumer fetch loop and assign mode (D14).
 
 ## Ready for other tracks to use
 - nothing yet
