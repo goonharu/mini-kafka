@@ -1,8 +1,8 @@
-//! Cached cluster metadata and connections by broker id (client contract
+//! Cached cluster metadata and connections by broker id (D7, client contract
 //! section 3).
 //!
-//! Private to the producer until the shared `metadata.rs` is decided.
-//! Everything comes from the Metadata API; the client never reads etcd.
+//! Everything comes from the Metadata API: clients read etcd only for group
+//! keys, never for leaders (D10).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -13,12 +13,13 @@ use mk_protocol::{
 };
 use tokio::time::timeout;
 
-use super::conn::Connection;
-use super::error::ProducerError;
+use crate::conn::Connection;
+use crate::error::{ClientError, Result};
 
-/// What the producer knows about brokers and topics.
+/// What a client knows about brokers and topics, plus one open connection
+/// per broker for callers that share them (the producer).
 #[derive(Debug)]
-pub(crate) struct Cluster {
+pub struct Cluster {
     bootstrap: Vec<String>,
     client_id: String,
     request_timeout: Duration,
@@ -34,11 +35,9 @@ fn address(broker: &BrokerMetadata) -> String {
 }
 
 impl Cluster {
-    pub(crate) fn new(
-        bootstrap: Vec<String>,
-        client_id: String,
-        request_timeout: Duration,
-    ) -> Self {
+    /// An empty cache that bootstraps from `bootstrap` (`host:port` list).
+    /// `request_timeout` bounds each metadata call and each connect.
+    pub fn new(bootstrap: Vec<String>, client_id: String, request_timeout: Duration) -> Self {
         Self {
             bootstrap,
             client_id,
@@ -51,7 +50,7 @@ impl Cluster {
 
     /// Fetches metadata for `topics` (all topics if empty) from the first
     /// known broker, then bootstrap address, that answers.
-    pub(crate) async fn refresh(&mut self, topics: &[String]) -> Result<(), ProducerError> {
+    pub async fn refresh(&mut self, topics: &[String]) -> Result<()> {
         let mut candidates: Vec<String> = self.brokers.values().map(address).collect();
         for addr in &self.bootstrap {
             if !candidates.contains(addr) {
@@ -73,7 +72,7 @@ impl Cluster {
                 return Ok(());
             }
         }
-        Err(ProducerError::NoBrokerAvailable)
+        Err(ClientError::NoBrokerAvailable)
     }
 
     /// Replaces the broker list and the requested topics with `metadata`.
@@ -101,7 +100,7 @@ impl Cluster {
     }
 
     /// Partitions of `topic`, sorted by id, if the topic is known.
-    pub(crate) fn partitions(&self, topic: &str) -> Option<&[PartitionMetadata]> {
+    pub fn partitions(&self, topic: &str) -> Option<&[PartitionMetadata]> {
         self.topics.get(topic).map(Vec::as_slice)
     }
 
@@ -109,45 +108,52 @@ impl Cluster {
     ///
     /// A partition without a leader, or whose leader is not in the broker
     /// list, reads as error 6: retriable after a metadata refresh.
-    pub(crate) fn leader(&self, topic: &str, partition: i32) -> Result<i32, ProducerError> {
+    pub fn leader(&self, topic: &str, partition: i32) -> Result<i32> {
         let partitions = self
             .partitions(topic)
-            .ok_or_else(|| ProducerError::UnknownTopic(topic.to_owned()))?;
+            .ok_or_else(|| ClientError::UnknownTopic(topic.to_owned()))?;
         let found = partitions
             .iter()
             .find(|p| p.id == partition)
-            .ok_or_else(|| ProducerError::UnknownPartition {
+            .ok_or_else(|| ClientError::UnknownPartition {
                 topic: topic.to_owned(),
                 partition,
             })?;
         found
             .leader()
             .filter(|id| self.brokers.contains_key(id))
-            .ok_or(ProducerError::Broker(ErrorCode::NotLeaderForPartition))
+            .ok_or(ClientError::Broker(ErrorCode::NotLeaderForPartition))
     }
 
-    /// The open connection to broker `id`, connecting first if needed.
-    pub(crate) async fn connection(&mut self, id: i32) -> Result<&mut Connection, ProducerError> {
+    /// `host:port` of broker `id`, if it is in the broker list. A consumer
+    /// opens its own [`Connection`] to a partition's leader with this, one
+    /// per partition (D5), instead of sharing [`Cluster::connection`].
+    pub fn broker_address(&self, id: i32) -> Option<String> {
+        self.brokers.get(&id).map(address)
+    }
+
+    /// The shared open connection to broker `id`, connecting first if needed.
+    pub async fn connection(&mut self, id: i32) -> Result<&mut Connection> {
         if !self.connections.contains_key(&id) {
             let broker = self
                 .brokers
                 .get(&id)
-                .ok_or(ProducerError::Broker(ErrorCode::NotLeaderForPartition))?;
+                .ok_or(ClientError::Broker(ErrorCode::NotLeaderForPartition))?;
             let conn = timeout(
                 self.request_timeout,
                 Connection::connect(&address(broker), &self.client_id),
             )
             .await
-            .map_err(|_| ProducerError::Timeout)??;
+            .map_err(|_| ClientError::Timeout)??;
             self.connections.insert(id, conn);
         }
         self.connections
             .get_mut(&id)
-            .ok_or(ProducerError::ConnectionClosed)
+            .ok_or(ClientError::ConnectionClosed)
     }
 
-    /// Drops the connection to broker `id`, e.g. after a failed call.
-    pub(crate) fn disconnect(&mut self, id: i32) {
+    /// Drops the shared connection to broker `id`, e.g. after a failed call.
+    pub fn disconnect(&mut self, id: i32) {
         self.connections.remove(&id);
     }
 }
@@ -191,16 +197,26 @@ mod tests {
         assert_eq!(c.leader("chat", 0).unwrap(), 1);
         assert!(matches!(
             c.leader("chat", 2),
-            Err(ProducerError::Broker(ErrorCode::NotLeaderForPartition))
+            Err(ClientError::Broker(ErrorCode::NotLeaderForPartition))
         ));
         assert!(matches!(
             c.leader("chat", 9),
-            Err(ProducerError::UnknownPartition { partition: 9, .. })
+            Err(ClientError::UnknownPartition { partition: 9, .. })
         ));
         assert!(matches!(
             c.leader("nope", 0),
-            Err(ProducerError::UnknownTopic(_))
+            Err(ClientError::UnknownTopic(_))
         ));
+    }
+
+    #[test]
+    fn broker_address_of_a_leader() {
+        let mut c = cluster();
+        assert_eq!(c.broker_address(1), None);
+        c.apply(&[], metadata(&[("chat", &[(0, 1)])]));
+        let leader = c.leader("chat", 0).unwrap();
+        assert_eq!(c.broker_address(leader).as_deref(), Some("127.0.0.1:9092"));
+        assert_eq!(c.broker_address(2), None);
     }
 
     #[test]
@@ -238,7 +254,7 @@ mod tests {
         let mut c = Cluster::new(vec![addr], "t".to_owned(), Duration::from_secs(1));
         assert!(matches!(
             c.refresh(&[]).await,
-            Err(ProducerError::NoBrokerAvailable)
+            Err(ClientError::NoBrokerAvailable)
         ));
     }
 

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bytes::BytesMut;
 use futures_util::{SinkExt, StreamExt};
-use mk_client::{Delivery, Producer, ProducerConfig, ProducerError, Record};
+use mk_client::{ClientError, Delivery, Producer, ProducerConfig, Record};
 use mk_protocol::{
     BrokerMetadata, ErrorCode, Message, MetadataResponse, PartitionMetadata, ProduceResponse,
     Request, Response, TopicMetadata, assign_offsets, decode_message_set, frame_codec,
@@ -270,7 +270,7 @@ async fn unknown_topic_fails_after_one_refresh() {
     let producer = broker.producer().await;
     let before = broker.state().metadata_requests;
     let result = producer.send(Record::new("nope", "x")).await.unwrap().await;
-    assert!(matches!(result, Err(ProducerError::UnknownTopic(t)) if t == "nope"));
+    assert!(matches!(result, Err(ClientError::UnknownTopic(t)) if t == "nope"));
     assert_eq!(broker.state().metadata_requests, before + 1);
     assert_eq!(broker.state().produce_requests, 0);
 }
@@ -286,7 +286,7 @@ async fn unknown_partition_fails() {
         .await;
     assert!(matches!(
         result,
-        Err(ProducerError::UnknownPartition { partition: 5, .. })
+        Err(ClientError::UnknownPartition { partition: 5, .. })
     ));
 }
 
@@ -321,7 +321,7 @@ async fn corrupt_message_is_not_retried() {
     let result = producer.send(Record::new(TOPIC, "x")).await.unwrap().await;
     assert!(matches!(
         result,
-        Err(ProducerError::Broker(ErrorCode::CorruptMessage))
+        Err(ClientError::Broker(ErrorCode::CorruptMessage))
     ));
     assert_eq!(broker.state().produce_requests, 1);
 }
@@ -342,7 +342,7 @@ async fn gives_up_after_the_configured_retries() {
     let result = producer.send(Record::new(TOPIC, "x")).await.unwrap().await;
     assert!(matches!(
         result,
-        Err(ProducerError::Broker(ErrorCode::NotLeaderForPartition))
+        Err(ClientError::Broker(ErrorCode::NotLeaderForPartition))
     ));
     assert_eq!(broker.state().produce_requests, 3, "first try + 2 retries");
 }
@@ -379,7 +379,7 @@ async fn record_over_the_request_limit_fails_without_sending() {
         .await;
     assert!(matches!(
         result,
-        Err(ProducerError::RecordTooLarge { max: 64, .. })
+        Err(ClientError::RecordTooLarge { max: 64, .. })
     ));
     assert_eq!(broker.state().produce_requests, 0);
 }
@@ -433,5 +433,5 @@ async fn connect_fails_when_no_bootstrap_broker_answers() {
         ..ProducerConfig::default()
     })
     .await;
-    assert!(matches!(result, Err(ProducerError::NoBrokerAvailable)));
+    assert!(matches!(result, Err(ClientError::NoBrokerAvailable)));
 }

@@ -27,9 +27,12 @@ M0 done (D1–D14 on main). M1 protocol codec and producer, M2 `mk` CLI: in revi
   moves to decided (PLAN §6).
 - producer in `crates/client/src/producer/` (#6, branch `feat/client-producer`): batching,
   key-hash partitioning (CRC32 mod partition count, D7), at-least-once retries, tested
-  end to end against a fake broker. Its connection, metadata and error code are still
-  private copies; by Monday noon they move into the shared `conn.rs` / `metadata.rs` /
-  `error.rs` (D7) for Track 2's fetch loop (PLAN Mon).
+  end to end against a fake broker.
+- shared client files on #6 (D7): `conn.rs` (`Connection`), `metadata.rs` (`Cluster`, with
+  `broker_address` for one fetch connection per partition, D5) and `error.rs` (the one
+  `ClientError`, `#[non_exhaustive]` and `Clone`, with Track 2's `Etcd`, `NotOwner`,
+  `RebalanceFailed` and `InvalidName` from etcd-keys.md §8, and `ClientError::etcd(..)`).
+  `ProducerError` is gone.
 - `mk` CLI (#7, branch `feat/cli-commands`): `mk create` (`--partitions`,
   `--if-not-exists`; lowercase names, D9), `mk produce` (stdin lines, `--key`,
   `--key-separator`, `--partition`, `-v`), `mk topics`, `mk offsets`; bootstrap from `-b`
@@ -39,6 +42,8 @@ M0 done (D1–D14 on main). M1 protocol codec and producer, M2 `mk` CLI: in revi
 ## Ready for other tracks to use
 - nothing yet. Once #3 and #4 merge (PLAN §4 steps 2–3): `mk-protocol`, including
   `assign_offsets` for storage and `CreateTopicRequest::validate` for the broker.
+  Once #6 merges (step 8): the shared `Connection`, `Cluster` and `ClientError`, so
+  Track 2 can swap `GroupError` for `ClientError`.
 
 ## Blocked on / needs from others
 - #3 and #4: Goon's review and merge (PLAN Mon). Track 1's broker waits on #4.
