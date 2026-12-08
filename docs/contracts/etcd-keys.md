@@ -106,7 +106,7 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 
 - One key per partition. A topic's partition count = number of keys under
   `/mk/topics/<topic>/partitions/`; there is no separate count key.
-  *Alt:* one key per topic (`/mk/topics/<topic>` → list of broker ids): creation is a
+  *Rejected:* one key per topic (`/mk/topics/<topic>` → list of broker ids): creation is a
   single put, but one change rewrites the whole list, and a watch cannot tell which
   partition changed.
 - A topic is created in **one transaction**: it succeeds only if
@@ -117,30 +117,29 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 - Partitions are placed round-robin over the brokers alive at creation time, **starting
   at a random broker** (as Kafka does), so 1-partition topics do not all land on the
   same broker.
-- **Answers storage Q4 (leadership moves without replication).** Proposed: (a)
-  **pinned**. Placement is static after creation: a partition stays on its broker, and is
+- **Chosen (D11, D12, answers storage Q4, leadership moves without replication):**
+  **pinned**. Placement never changes after creation: a partition stays on its broker, and is
   unavailable (`leader = -1`, §3) while that broker is down. No data is lost, offsets
   never jump, and the archiver's history stays complete. Producers and consumers retry
   on error 6 / `leader = -1` within the client's retry budget (client.md §8; Track 3 is
   looking at a time budget, Kafka KIP-91). A broker that leaves for good (e.g. a laptop)
-  keeps its partitions at `leader = -1`; accepted for the demo, to be noted in the D#.
-  No replication (P3).
-  *Alt:* (b) a new broker takes over at the old `high_watermark` stored in etcd. The
+  keeps its partitions at `leader = -1`; accepted for the demo. No replication (P3).
+  *Rejected:* a new broker takes over at the old `high_watermark` stored in etcd. The
   partition stays writable, but it needs a new key (e.g. `/mk/topics/<topic>/hwm/<p>`)
   and something that moves leaders. The stored value is either stale (written on a
   timer: offsets get reused, and committed offsets point at different messages) or costs
   one etcd write per Produce. History left on the old broker is lost to consumers.
-- **Answers protocol Q4 (topic creation).** Proposed: (b) a **CreateTopic API**
-  (`topic:string  partitions:i32` → `error:i16`). The broker that receives it checks
-  the name (§2) and the partition count, places partitions round-robin over live brokers
-  (§3) and runs the creation transaction above. It adds three error codes, with Kafka's
-  numbers, as drafted in protocol §11 (#3): **17** bad topic name, **37** partition count
-  outside 1–128, **36** topic already exists. Only brokers write `/mk/topics/`, and
-  producer-only clients stay etcd-free (client.md §3, §9 below). (a) Auto-create on first produce is rejected:
-  a typo creates a topic, and the partition count is a broker default.
-  *Alt:* (c) `mk` runs the creation transaction against etcd itself: no protocol change,
-  but `mk` then needs `etcd-client` and the key layout, which breaks client.md §3 and the
-  producer-only Cargo feature (§9).
+- **Chosen (D11, answers protocol Q4, topic creation):** a **CreateTopic API**
+  (api_key 19, `topic:string  partitions:i32` → `error:i16`). The broker that receives
+  it checks the name (§2) and the partition count, places partitions round-robin over
+  live brokers (§3) and runs the creation transaction above. Error codes, with Kafka's
+  numbers (protocol §11): **17** bad topic name, **37** partition count outside 1–128,
+  **36** topic already exists. Only brokers write `/mk/topics/`, and producer-only
+  clients stay etcd-free (client.md §3, §9 below). `mk create` sends it.
+  *Rejected:* auto-create on first produce (a typo creates a topic, and the partition
+  count is a broker default); `mk` running the creation transaction against etcd itself
+  (no protocol change, but `mk` then needs `etcd-client` and the key layout, which
+  breaks client.md §3 and the producer-only Cargo feature, §9).
 
 ## 5. Group membership
 
