@@ -1,5 +1,5 @@
 # Track 2: Coordination & Groups
-Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-07
+Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-08
 
 Paths: `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver`
 
@@ -41,7 +41,9 @@ builds on it
   - `GroupMember::rebalance`, Algorithm 1 steps 1–6 (D13, etcd-keys.md §6): read at R
     and watch from R+1; release this member's owner keys (lease-compared deletes, no
     commit); compute with `assign_range`; claim each partition create-only on the
-    member lease; on conflict release, wait 100–500 ms and retry; after 10 failed
+    member lease; on conflict release, wait 100–500 ms and retry from the read (each
+    round re-reads and watches again, so a member with a stale view catches up, #16
+    review); after 10 failed
     rounds close (revoke the lease) and return `RebalanceFailed`; on success return
     the owned partitions with their committed offsets (`None` = never committed)
 - Next: guarded commits (D13, etcd-keys.md §7), rejoin after a lost lease, then the
