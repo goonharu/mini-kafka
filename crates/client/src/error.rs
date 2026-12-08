@@ -50,7 +50,8 @@ pub enum ClientError {
         /// Partition asked for.
         partition: i32,
     },
-    /// One record is bigger than the producer's `max_request_bytes`.
+    /// One record, encoded whole, is bigger than the producer's
+    /// `max_message_bytes` (D6).
     RecordTooLarge {
         /// Encoded size of the record.
         size: usize,
@@ -113,7 +114,7 @@ impl fmt::Display for ClientError {
             Self::RecordTooLarge { size, max } => {
                 write!(
                     f,
-                    "record of {size} bytes exceeds the {max}-byte request limit"
+                    "record of {size} bytes exceeds the {max}-byte message limit"
                 )
             }
             Self::Closed => write!(f, "producer is closed"),
