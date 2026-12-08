@@ -1,7 +1,9 @@
-//! One framed TCP connection to one broker (client contract section 2).
+//! One framed TCP connection to one broker (D7, client contract section 2).
 //!
-//! Private to the producer until the shared `conn.rs` is decided. One
-//! request in flight at a time; callers add their own timeout.
+//! One request in flight at a time; callers add their own timeout (a
+//! producer wants seconds, a long-poll fetch more than its `max_wait_ms`).
+//! Producer and consumer never share a connection, and the consumer opens
+//! one per partition it fetches (D5).
 
 use bytes::BytesMut;
 use futures_util::{SinkExt, StreamExt};
@@ -9,11 +11,11 @@ use mk_protocol::{Request, Response, frame_codec};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
-use super::error::ProducerError;
+use crate::error::{ClientError, Result};
 
 /// A connection that sends one request and reads its response at a time.
 #[derive(Debug)]
-pub(crate) struct Connection {
+pub struct Connection {
     framed: Framed<TcpStream, LengthDelimitedCodec>,
     client_id: String,
     next_correlation_id: u32,
@@ -21,7 +23,8 @@ pub(crate) struct Connection {
 
 impl Connection {
     /// Opens a TCP connection to `addr` (`host:port`).
-    pub(crate) async fn connect(addr: &str, client_id: &str) -> Result<Self, ProducerError> {
+    /// `client_id` goes into every request header.
+    pub async fn connect(addr: &str, client_id: &str) -> Result<Self> {
         let stream = TcpStream::connect(addr).await?;
         // Small requests should leave at once, not wait for Nagle.
         stream.set_nodelay(true)?;
@@ -34,7 +37,7 @@ impl Connection {
 
     /// Sends `request` and returns its response, checking the correlation
     /// id. After any error the connection's state is unknown: drop it.
-    pub(crate) async fn call(&mut self, request: &Request) -> Result<Response, ProducerError> {
+    pub async fn call(&mut self, request: &Request) -> Result<Response> {
         let id = self.next_correlation_id;
         self.next_correlation_id = id.wrapping_add(1);
 
@@ -46,10 +49,10 @@ impl Connection {
             .framed
             .next()
             .await
-            .ok_or(ProducerError::ConnectionClosed)??;
+            .ok_or(ClientError::ConnectionClosed)??;
         let (header, response) = Response::decode(request.api_key(), frame)?;
         if header.correlation_id != id {
-            return Err(ProducerError::CorrelationMismatch {
+            return Err(ClientError::CorrelationMismatch {
                 expected: id,
                 got: header.correlation_id,
             });
@@ -106,7 +109,7 @@ mod tests {
         let mut conn = Connection::connect(&addr, "test").await.unwrap();
         assert!(matches!(
             conn.call(&metadata_request()).await,
-            Err(ProducerError::CorrelationMismatch {
+            Err(ClientError::CorrelationMismatch {
                 expected: 0,
                 got: 1
             })
@@ -133,7 +136,7 @@ mod tests {
         drop(listener);
         assert!(matches!(
             Connection::connect(&addr, "test").await,
-            Err(ProducerError::Io(_))
+            Err(ClientError::Io(_))
         ));
     }
 }

@@ -13,13 +13,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::accumulator::{Accumulator, Batch, TopicPartition};
-use super::cluster::Cluster;
-use super::error::ProducerError;
 use super::partitioner::Partitioner;
 use super::{Record, RecordMetadata};
+use crate::error::ClientError;
+use crate::metadata::Cluster;
 
 /// Where a record's outcome goes.
-pub(crate) type Reply = oneshot::Sender<Result<RecordMetadata, ProducerError>>;
+pub(crate) type Reply = oneshot::Sender<Result<RecordMetadata, ClientError>>;
 
 /// A message from a `Producer` handle to the task.
 #[derive(Debug)]
@@ -127,11 +127,7 @@ impl Sender {
     }
 
     /// Picks the record's partition and adds it to that partition's batch.
-    async fn enqueue(
-        &mut self,
-        record: Record,
-        reply: Reply,
-    ) -> Result<(), (ProducerError, Reply)> {
+    async fn enqueue(&mut self, record: Record, reply: Reply) -> Result<(), (ClientError, Reply)> {
         let tp = match self.resolve_partition(&record).await {
             Ok(tp) => tp,
             Err(e) => return Err((e, reply)),
@@ -145,7 +141,7 @@ impl Sender {
         let size = message.encoded_len();
         let max = self.settings.max_request_bytes;
         if size > max {
-            return Err((ProducerError::RecordTooLarge { size, max }, reply));
+            return Err((ClientError::RecordTooLarge { size, max }, reply));
         }
         self.accumulator
             .append(tp, &message, reply, Instant::now())
@@ -154,10 +150,7 @@ impl Sender {
 
     /// Explicit partition, else key hash, else round-robin (contract §6).
     /// Refreshes metadata once for a topic not in the cache.
-    async fn resolve_partition(
-        &mut self,
-        record: &Record,
-    ) -> Result<TopicPartition, ProducerError> {
+    async fn resolve_partition(&mut self, record: &Record) -> Result<TopicPartition, ClientError> {
         let topic = &record.topic;
         if self.cluster.partitions(topic).is_none() {
             self.cluster.refresh(std::slice::from_ref(topic)).await?;
@@ -166,11 +159,11 @@ impl Sender {
             .cluster
             .partitions(topic)
             .filter(|parts| !parts.is_empty())
-            .ok_or_else(|| ProducerError::UnknownTopic(topic.clone()))?;
+            .ok_or_else(|| ClientError::UnknownTopic(topic.clone()))?;
         let partition = match record.partition {
             Some(p) if partitions.iter().any(|known| known.id == p) => p,
             Some(p) => {
-                return Err(ProducerError::UnknownPartition {
+                return Err(ClientError::UnknownPartition {
                     topic: topic.clone(),
                     partition: p,
                 });
@@ -179,7 +172,7 @@ impl Sender {
                 let index = self
                     .partitioner
                     .choose(topic, record.key.as_deref(), partitions.len())
-                    .ok_or_else(|| ProducerError::UnknownTopic(topic.clone()))?;
+                    .ok_or_else(|| ClientError::UnknownTopic(topic.clone()))?;
                 partitions[index].id
             }
         };
@@ -233,17 +226,17 @@ impl Sender {
         &mut self,
         tp: &TopicPartition,
         request: &Request,
-    ) -> Result<i64, ProducerError> {
+    ) -> Result<i64, ClientError> {
         let leader = self.cluster.leader(&tp.topic, tp.partition)?;
         let request_timeout = self.settings.request_timeout;
         let conn = self.cluster.connection(leader).await?;
         let response = timeout(request_timeout, conn.call(request))
             .await
-            .unwrap_or(Err(ProducerError::Timeout));
+            .unwrap_or(Err(ClientError::Timeout));
         match response {
             Ok(Response::Produce(produce)) if produce.error.is_ok() => Ok(produce.base_offset),
-            Ok(Response::Produce(produce)) => Err(ProducerError::Broker(produce.error)),
-            Ok(_) => Err(ProducerError::UnexpectedResponse),
+            Ok(Response::Produce(produce)) => Err(ClientError::Broker(produce.error)),
+            Ok(_) => Err(ClientError::UnexpectedResponse),
             Err(e) => {
                 // A failed call leaves the connection in an unknown state.
                 self.cluster.disconnect(leader);

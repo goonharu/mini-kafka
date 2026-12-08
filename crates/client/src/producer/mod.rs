@@ -2,7 +2,7 @@
 //! leaders, at least once (client contract sections 5–11).
 //!
 //! ```no_run
-//! # async fn demo() -> Result<(), mk_client::ProducerError> {
+//! # async fn demo() -> Result<(), mk_client::ClientError> {
 //! use mk_client::{Producer, ProducerConfig, Record};
 //!
 //! let producer = Producer::connect(ProducerConfig {
@@ -20,9 +20,6 @@
 //! ```
 
 mod accumulator;
-mod cluster;
-mod conn;
-mod error;
 mod partitioner;
 mod sender;
 
@@ -35,10 +32,9 @@ use bytes::Bytes;
 use mk_protocol::MAX_FRAME_LEN;
 use tokio::sync::{mpsc, oneshot};
 
-pub use error::ProducerError;
-
+use crate::error::ClientError;
+use crate::metadata::Cluster;
 use accumulator::Accumulator;
-use cluster::Cluster;
 use sender::{Command, Sender, Settings};
 
 /// Largest message set a Produce request may carry: the frame limit minus
@@ -57,7 +53,7 @@ pub struct ProducerConfig {
     /// Longest a record waits for its batch to fill.
     pub linger: Duration,
     /// Largest message set in one Produce request; a bigger single record
-    /// fails with [`ProducerError::RecordTooLarge`]. Capped below the
+    /// fails with [`ClientError::RecordTooLarge`]. Capped below the
     /// protocol's 16 MiB frame limit.
     pub max_request_bytes: usize,
     /// Resends of a batch after a retriable error.
@@ -148,16 +144,16 @@ pub struct RecordMetadata {
 /// stored, or why it was not.
 #[derive(Debug)]
 pub struct Delivery {
-    outcome: oneshot::Receiver<Result<RecordMetadata, ProducerError>>,
+    outcome: oneshot::Receiver<Result<RecordMetadata, ClientError>>,
 }
 
 impl Future for Delivery {
-    type Output = Result<RecordMetadata, ProducerError>;
+    type Output = Result<RecordMetadata, ClientError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.outcome)
             .poll(cx)
-            .map(|received| received.unwrap_or(Err(ProducerError::Closed)))
+            .map(|received| received.unwrap_or(Err(ClientError::Closed)))
     }
 }
 
@@ -170,11 +166,11 @@ pub struct Producer {
 
 impl Producer {
     /// Fetches metadata from the bootstrap list, then starts the background
-    /// task. Fails with [`ProducerError::NoBrokerAvailable`] if no bootstrap
+    /// task. Fails with [`ClientError::NoBrokerAvailable`] if no bootstrap
     /// broker answers. Must be called inside a tokio runtime.
-    pub async fn connect(config: ProducerConfig) -> Result<Self, ProducerError> {
+    pub async fn connect(config: ProducerConfig) -> Result<Self, ClientError> {
         if config.bootstrap.is_empty() {
-            return Err(ProducerError::NoBrokerAvailable);
+            return Err(ClientError::NoBrokerAvailable);
         }
         let mut cluster = Cluster::new(config.bootstrap, config.client_id, config.request_timeout);
         cluster.refresh(&[]).await?;
@@ -201,24 +197,24 @@ impl Producer {
 
     /// Queues `record`, waiting only while the queue is full. The returned
     /// [`Delivery`] resolves once the broker has acked or the record failed.
-    pub async fn send(&self, record: Record) -> Result<Delivery, ProducerError> {
+    pub async fn send(&self, record: Record) -> Result<Delivery, ClientError> {
         let (reply, outcome) = oneshot::channel();
         self.commands
             .send(Command::Send { record, reply })
             .await
-            .map_err(|_| ProducerError::Closed)?;
+            .map_err(|_| ClientError::Closed)?;
         Ok(Delivery { outcome })
     }
 
     /// Waits until every record queued before this call has been acked or
     /// has failed.
-    pub async fn flush(&self) -> Result<(), ProducerError> {
+    pub async fn flush(&self) -> Result<(), ClientError> {
         let (reply, done) = oneshot::channel();
         self.commands
             .send(Command::Flush { reply })
             .await
-            .map_err(|_| ProducerError::Closed)?;
-        done.await.map_err(|_| ProducerError::Closed)
+            .map_err(|_| ClientError::Closed)?;
+        done.await.map_err(|_| ClientError::Closed)
     }
 }
 
@@ -266,7 +262,7 @@ mod tests {
         drop(reply);
         assert!(matches!(
             Delivery { outcome }.await,
-            Err(ProducerError::Closed)
+            Err(ClientError::Closed)
         ));
     }
 
@@ -274,7 +270,7 @@ mod tests {
     async fn connect_needs_a_bootstrap_list() {
         assert!(matches!(
             Producer::connect(ProducerConfig::default()).await,
-            Err(ProducerError::NoBrokerAvailable)
+            Err(ClientError::NoBrokerAvailable)
         ));
     }
 
@@ -285,8 +281,8 @@ mod tests {
         let producer = Producer { commands };
         assert!(matches!(
             producer.send(Record::new("t", "v")).await,
-            Err(ProducerError::Closed)
+            Err(ClientError::Closed)
         ));
-        assert!(matches!(producer.flush().await, Err(ProducerError::Closed)));
+        assert!(matches!(producer.flush().await, Err(ClientError::Closed)));
     }
 }
