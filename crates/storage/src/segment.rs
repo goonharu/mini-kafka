@@ -141,14 +141,17 @@ impl Segment {
 
     /// Shrinks the segment back to `size` bytes, undoing appends past it.
     ///
-    /// `size()` is set at once; the file truncate is best effort with the
-    /// same reasoning as in [`Segment::append`]. Does nothing if `size` is not
-    /// below the current size.
-    pub fn truncate(&mut self, size: u64) {
+    /// `size()` is set at once, even if the file truncate fails: the next
+    /// append overwrites those bytes (same reasoning as in
+    /// [`Segment::append`]). The truncate's result is returned so a caller
+    /// that must know (a failed fsync, D8) can report it. Does nothing if
+    /// `size` is not below the current size.
+    pub fn truncate(&mut self, size: u64) -> io::Result<()> {
         if size < self.size {
             self.size = size;
-            let _ = self.file.set_len(size);
+            self.file.set_len(size)?;
         }
+        Ok(())
     }
 
     /// Reads exactly `len` bytes starting at `position`.
@@ -269,12 +272,12 @@ mod tests {
         let mut seg = Segment::create(dir.path(), 0).unwrap();
         seg.append(b"keep").unwrap();
         seg.append(b"drop").unwrap();
-        seg.truncate(4);
+        seg.truncate(4).unwrap();
         assert_eq!(seg.size(), 4);
         assert_eq!(std::fs::metadata(seg.path()).unwrap().len(), 4);
         assert_eq!(seg.append(b"next").unwrap(), 4);
         assert_eq!(seg.read_at(0, 8).unwrap(), b"keepnext");
-        seg.truncate(100); // not below the size: no-op
+        seg.truncate(100).unwrap(); // not below the size: no-op
         assert_eq!(seg.size(), 8);
     }
 

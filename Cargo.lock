@@ -689,6 +689,7 @@ dependencies = [
  "mk-protocol",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -17,6 +17,25 @@
 //!   the reverse), and never sees an index entry its snapshot does not cover.
 //!   The `RwLock` release/acquire is also what makes the index slots written
 //!   before publishing visible to readers (see `index` module docs).
+//!
+//! # Durability (D8)
+//!
+//! - **fsync before ack:** `append` writes the set, fsyncs the active segment
+//!   (`sync_data`), and only then publishes the new high watermark. So a
+//!   message a reader can see, and the broker acks, is on disk, and offsets
+//!   never go backwards after a crash. The index is not fsynced per append:
+//!   it can be rebuilt from the `.log`, and it is fsynced when its segment is
+//!   sealed at a roll.
+//! - **New files and directories:** after creating a segment and its index
+//!   (at `create` and at each roll) the partition directory is fsynced, and
+//!   at `create` also its parent (`data_dir`), which holds the new partition
+//!   directory's entry.
+//! - **A failed fsync fails the log.** After one, the OS may have dropped the
+//!   dirty pages while still reporting later fsyncs as fine, so nothing
+//!   written to this log can be acked honestly again. The append is rolled
+//!   back, an error is logged naming the topic and partition, and every later
+//!   append fails with `Io` until the broker restarts. Reads keep working:
+//!   everything they can see was fsynced before it was published.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -32,8 +51,11 @@ use tokio::sync::watch;
 
 use crate::config::LogConfig;
 use crate::error::{Result, StorageError};
-use crate::index::{IndexView, OffsetIndex};
+use crate::index::{IndexMark, IndexView, OffsetIndex};
+use crate::log_manager::parse_partition_dir_name;
 use crate::segment::{self, LOG_EXTENSION, Segment};
+#[cfg(test)]
+use crate::testing;
 
 /// Result of a successful [`Log::append`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +123,8 @@ struct Writer {
     next_offset: i64,
     log_start_offset: i64,
     sealed: Arc<BTreeMap<i64, SegmentView>>,
+    /// Set after a failed fsync (D8): why the log refuses appends.
+    failed: Option<String>,
 }
 
 impl Writer {
@@ -122,12 +146,18 @@ impl Writer {
 /// One topic-partition's log. `Send + Sync`: share it with `Arc`.
 pub struct Log {
     dir: PathBuf,
+    /// Topic and partition, from the directory name, for log messages.
+    topic: String,
+    partition: i32,
     config: LogConfig,
     writer: Mutex<Writer>,
     end: RwLock<Arc<LogEnd>>,
     /// New-data notifier (§10): holds the high watermark, changed after each
     /// append that publishes messages.
     new_data: watch::Sender<i64>,
+    /// Injected I/O failures, for tests of the failure paths.
+    #[cfg(test)]
+    faults: testing::Faults,
 }
 
 impl std::fmt::Debug for Log {
@@ -143,6 +173,10 @@ impl std::fmt::Debug for Log {
 impl Log {
     /// Creates a new, empty log in `dir` (created if missing), starting at
     /// offset 0.
+    ///
+    /// The new segment and index files, and `dir` itself, are made durable
+    /// with an fsync of `dir` and of its parent (D8). If that fails the two
+    /// files are removed again (best effort), so a later call can retry.
     ///
     /// Fails with `RecoveryNotSupported` if `dir` already holds segments:
     /// reopening a log needs crash recovery (§9, milestone M3).
@@ -162,22 +196,47 @@ impl Log {
         }
         let segment = Segment::create(dir, 0)?;
         let index =
-            OffsetIndex::create(dir, 0, config.index_interval_bytes, config.index_capacity())?;
+            match OffsetIndex::create(dir, 0, config.index_interval_bytes, config.index_capacity())
+            {
+                Ok(index) => index,
+                Err(err) => {
+                    let _ = fs::remove_file(segment.path());
+                    return Err(err.into());
+                }
+            };
+        if let Err(err) = sync_dir(dir).and_then(|()| sync_dir(parent_dir(dir))) {
+            let _ = fs::remove_file(segment.path());
+            let _ = fs::remove_file(index.path());
+            return Err(err.into());
+        }
         let writer = Writer {
             segment,
             index,
             next_offset: 0,
             log_start_offset: 0,
             sealed: Arc::new(BTreeMap::new()),
+            failed: None,
         };
         let end = Arc::new(writer.snapshot());
         let (new_data, _) = watch::channel(end.high_watermark);
+        let (topic, partition) = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(parse_partition_dir_name)
+            .map_or_else(
+                || (dir.display().to_string(), -1),
+                |(t, p)| (t.to_owned(), p),
+            );
         Ok(Log {
             dir: dir.to_path_buf(),
+            topic,
+            partition,
             config,
             writer: Mutex::new(writer),
             end: RwLock::new(end),
             new_data,
+            #[cfg(test)]
+            faults: testing::Faults::default(),
         })
     }
 
@@ -228,17 +287,27 @@ impl Log {
     /// Validates every message and stamps offsets with
     /// `mk_protocol::assign_offsets` (D4), under the writer lock; any invalid
     /// message rejects the whole set with `CorruptMessage` (error code 2).
-    /// Then rejects any message above `max_message_bytes`, rolls to a new segment if the set would not
-    /// fit in the active one (§6), writes the set, updates the index and
-    /// publishes the new end. Readers see the messages as soon as this
-    /// returns (§6; no fsync of the active segment, see open question 1).
+    /// Then rejects any message above `max_message_bytes`, rolls to a new
+    /// segment if the set would not fit in the active one (§6), writes the
+    /// set, updates the index, **fsyncs the segment** and only then publishes
+    /// the new end (D8). When this returns `Ok`, the messages are on disk and
+    /// visible to readers; the broker may ack.
     ///
     /// On any error no messages are published and the segment and index are
     /// rolled back. A roll that completed before the error stays (the new,
     /// empty segment is already published); that changes no offsets.
+    ///
+    /// A failed fsync also fails the log: this and every later append return
+    /// `Io` until the broker restarts (see the module docs).
     pub fn append(&self, message_set: &mut [u8]) -> Result<AppendInfo> {
         let mut guard = self.lock_writer()?;
         let w = &mut *guard;
+        if let Some(reason) = &w.failed {
+            return Err(StorageError::Io(io::Error::other(format!(
+                "log {}-{} is failed ({reason}); restart the broker",
+                self.topic, self.partition
+            ))));
+        }
         let base_offset = w.next_offset;
         // Byte range of each message within the set, from the same pass that
         // validated and stamped it: no second parse for the index.
@@ -269,10 +338,17 @@ impl Log {
         for (offset, range) in (base_offset..).zip(&ranges) {
             let (start, len) = (range.start as u64, range.len() as u64);
             if let Err(err) = w.index.on_append(offset, position + start, len) {
-                w.index.rollback(index_mark);
-                w.segment.truncate(segment_mark);
+                // Nothing was fsynced or published: a plain rollback, and the
+                // log stays usable (a failed truncate is overwritten later).
+                let _ = self.rollback(w, segment_mark, index_mark);
                 return Err(err.into());
             }
+        }
+        // D8: on disk before anyone can see it.
+        if let Err(cause) = self.sync_segment(w) {
+            let rollback = self.rollback(w, segment_mark, index_mark);
+            self.fail(w, "append", &cause, Some(rollback));
+            return Err(StorageError::Io(cause));
         }
         w.next_offset = base_offset + count as i64;
         self.publish(w.snapshot());
@@ -339,14 +415,18 @@ impl Log {
     /// Called with the writer lock held.
     ///
     /// The sealed segment and its index are fsynced first, so crash recovery
-    /// (§9) can trust every segment but the last. If anything fails before
-    /// the swap, the old segment stays active and nothing is published.
+    /// (§9) can trust every segment but the last; after creating the new
+    /// files, the partition directory is fsynced (D8). A failed fsync fails
+    /// the log. If anything fails before the swap, the old segment stays
+    /// active and nothing is published.
     /// On success the new snapshot (same high watermark, new empty active
     /// segment, old one in the sealed map) is published at once, so readers
     /// see the whole roll or none of it.
     fn roll(&self, w: &mut Writer) -> Result<()> {
-        w.segment.sync()?;
-        w.index.sync()?;
+        if let Err(cause) = self.sync_segment(w).and_then(|()| w.index.sync()) {
+            self.fail(w, "roll", &cause, None);
+            return Err(cause.into());
+        }
         let base_offset = w.next_offset;
         let segment = Segment::create(&self.dir, base_offset)?;
         let index = match OffsetIndex::create(
@@ -362,6 +442,12 @@ impl Log {
                 return Err(err.into());
             }
         };
+        if let Err(cause) = sync_dir(&self.dir) {
+            let _ = fs::remove_file(segment.path());
+            let _ = fs::remove_file(index.path());
+            self.fail(w, "roll", &cause, None);
+            return Err(cause.into());
+        }
 
         let sealed_view = SegmentView {
             base_offset: w.segment.base_offset(),
@@ -377,6 +463,50 @@ impl Log {
         w.index = index;
         self.publish(w.snapshot());
         Ok(())
+    }
+
+    /// fsyncs the active segment's data (`sync_data`, D8).
+    fn sync_segment(&self, w: &Writer) -> io::Result<()> {
+        #[cfg(test)]
+        self.faults.check_sync()?;
+        w.segment.sync()
+    }
+
+    /// Undoes an unpublished append: index entries and segment bytes since
+    /// the marks. The in-memory state is always restored; the result says
+    /// whether the files were truncated too.
+    fn rollback(&self, w: &mut Writer, segment_mark: u64, index_mark: IndexMark) -> io::Result<()> {
+        let index = w.index.rollback(index_mark);
+        let segment = w.segment.truncate(segment_mark);
+        #[cfg(test)]
+        self.faults.check_truncate()?;
+        segment.and(index)
+    }
+
+    /// Marks the log failed after a failed fsync during `during` (D8) and
+    /// logs it at error level. `rollback` is the rollback's result, if the
+    /// failure needed one.
+    fn fail(
+        &self,
+        w: &mut Writer,
+        during: &str,
+        cause: &io::Error,
+        rollback: Option<io::Result<()>>,
+    ) {
+        let (topic, partition) = (self.topic.as_str(), self.partition);
+        match rollback {
+            Some(Err(rollback_error)) => tracing::error!(
+                topic, partition, error = %cause, %rollback_error,
+                "fsync failed during {during} and the rollback failed too; \
+                 partition log failed, appends refused until the broker restarts"
+            ),
+            _ => tracing::error!(
+                topic, partition, error = %cause,
+                "fsync failed during {during}; nothing published; \
+                 partition log failed, appends refused until the broker restarts"
+            ),
+        }
+        w.failed = Some(format!("fsync failed during {during}: {cause}"));
     }
 
     /// The current published snapshot.
@@ -459,6 +589,20 @@ fn find_message(seg: &SegmentView, offset: i64) -> Result<(u64, u64)> {
         "offset {offset} not found in segment {}",
         seg.base_offset
     )))
+}
+
+/// fsyncs a directory, so entries created in it (files, subdirectories)
+/// survive a crash (D8).
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// The directory holding `dir`; `.` for a bare relative name.
+fn parent_dir(dir: &Path) -> &Path {
+    match dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
 }
 
 /// Reads the `offset` and `size` fields at the start of `bytes`. `None` if
@@ -997,6 +1141,112 @@ mod tests {
             let got = read_all(&log, offset);
             assert_eq!(got[0], (offset, (offset as u32).to_be_bytes().to_vec()));
         }
+    }
+
+    // ---- durability (D8) ----
+
+    fn set(flag: &AtomicBool, on: bool) {
+        flag.store(on, Ordering::SeqCst);
+    }
+
+    fn assert_failed(log: &Log) {
+        let err = log.append(&mut message_set(&[b"later"])).unwrap_err();
+        assert!(matches!(err, StorageError::Io(_)), "{err}");
+        assert_eq!(err.error_code(), -1);
+        assert!(err.to_string().contains("is failed"), "{err}");
+    }
+
+    #[test]
+    fn failed_fsync_rolls_back_and_fails_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(&dir.path().join("chat-3"), small_config());
+        append_n(&log, 0, 4);
+        let size = log.lock_writer().unwrap().segment.size();
+        let index_len = log.lock_writer().unwrap().index.len();
+        let mut rx = log.subscribe();
+        rx.borrow_and_update();
+
+        set(&log.faults.sync, true);
+        let err = log
+            .append(&mut message_set(&[b"lost", b"too"]))
+            .unwrap_err();
+        assert!(err.to_string().contains("injected fsync failure"), "{err}");
+        assert_eq!(err.error_code(), -1);
+        // Nothing published or left behind, nobody woken.
+        assert_eq!(log.high_watermark(), 4);
+        let w = log.lock_writer().unwrap();
+        assert_eq!(w.segment.size(), size);
+        assert_eq!(fs::metadata(w.segment.path()).unwrap().len(), size);
+        assert_eq!(w.index.len(), index_len);
+        drop(w);
+        assert!(!rx.has_changed().unwrap());
+
+        // Failed for good, even once fsync works again; reads still served.
+        set(&log.faults.sync, false);
+        assert_failed(&log);
+        assert_eq!(log.high_watermark(), 4);
+        assert_eq!(read_all(&log, 0).len(), 4);
+        assert_eq!((log.topic.as_str(), log.partition), ("chat", 3));
+    }
+
+    #[test]
+    fn failed_rollback_still_fails_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), LogConfig::default());
+        append_n(&log, 0, 1);
+        let size = log.lock_writer().unwrap().segment.size();
+        set(&log.faults.sync, true);
+        set(&log.faults.truncate, true);
+        log.append(&mut message_set(&[b"lost"])).unwrap_err();
+        // In memory the append is undone even though the file truncate failed.
+        assert_eq!(log.lock_writer().unwrap().segment.size(), size);
+        assert_eq!(log.high_watermark(), 1);
+        set(&log.faults.sync, false);
+        set(&log.faults.truncate, false);
+        assert_failed(&log);
+        assert_eq!(read_all(&log, 0).len(), 1);
+    }
+
+    #[test]
+    fn failed_fsync_at_roll_fails_the_log_without_rolling() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        append_n(&log, 0, 3); // segment 0 full: the next append rolls
+        set(&log.faults.sync, true);
+        log.append(&mut message_set(&[b"xxxx"])).unwrap_err();
+        assert_eq!(segment_bases(&log), [0]);
+        assert!(
+            !dir.path()
+                .join(segment::file_name(3, LOG_EXTENSION))
+                .exists()
+        );
+        set(&log.faults.sync, false);
+        assert_failed(&log);
+    }
+
+    #[test]
+    fn rejected_sets_do_not_fail_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = LogConfig {
+            max_message_bytes: 100,
+            ..Default::default()
+        };
+        let log = new_log(dir.path(), config);
+        let mut bad = message_set(&[b"x"]);
+        break_crc(&mut bad);
+        log.append(&mut bad).unwrap_err();
+        log.append(&mut message_set(&[&[0; 200]])).unwrap_err();
+        append_n(&log, 0, 2);
+        assert_eq!(log.high_watermark(), 2);
+    }
+
+    #[test]
+    fn sync_dir_works_on_directories_and_reports_missing_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        sync_dir(dir.path()).unwrap();
+        assert!(sync_dir(&dir.path().join("missing")).is_err());
+        assert_eq!(parent_dir(Path::new("chat-0")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("/data/chat-0")), Path::new("/data"));
     }
 
     // ---- new-data notifier (§10) ----

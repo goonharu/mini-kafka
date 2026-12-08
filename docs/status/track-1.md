@@ -57,6 +57,14 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     `LogManager::open(data_dir, config)` and `Log::create(dir, config)`. Test messages
     are built with `mk-protocol` (MAGIC = 1); reject tests use a bad CRC, magic 0 and a
     partial tail.
+  - [x] durability (D8): `Log::append` writes the set, fsyncs the segment (`sync_data`),
+    then publishes the high watermark and notifies, so a visible (and acked) message is
+    on disk. After new `.log`/`.index` files the partition directory is fsynced, and at
+    log creation also `data_dir` (for the new partition directory). No per-append index
+    fsync (rebuildable, fsynced at roll). **A failed fsync fails the partition's log**:
+    the append is rolled back, an error is logged with topic and partition, and every
+    later append returns `Io` (broker: -1) until the broker restarts; reads keep working.
+    Owner decision 2026-12-08.
 - M3 follow-ups (noted, not fixed yet):
   - `find_message` does one 12-byte `pread` per message while scanning: read the whole
     scan window (index entry → target, ~`index_interval_bytes`) in one `pread`.

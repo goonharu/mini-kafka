@@ -1,6 +1,9 @@
 //! Test helpers: real wire-format messages built with `mk-protocol` (D2,
 //! magic 1), and the broken ones the reject path is tested with.
 
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use bytes::Bytes;
 use mk_protocol::Message;
 use mk_protocol::message::LOG_OVERHEAD;
@@ -51,6 +54,35 @@ pub fn set_magic(set: &mut [u8], at: usize, magic: u8) {
     set[at + MAGIC_AT] = magic;
     let crc = crc32fast::hash(&set[at + MAGIC_AT..end]);
     set[at + CRC_AT..at + MAGIC_AT].copy_from_slice(&crc.to_be_bytes());
+}
+
+/// I/O failures a test can switch on in a `Log`. A real failed fsync can't
+/// be provoked on a healthy disk.
+#[derive(Debug, Default)]
+pub struct Faults {
+    /// Every segment fsync fails.
+    pub sync: AtomicBool,
+    /// Every rollback truncate fails (the in-memory state is still restored).
+    pub truncate: AtomicBool,
+}
+
+impl Faults {
+    /// `Err` if segment fsyncs are switched to fail.
+    pub fn check_sync(&self) -> io::Result<()> {
+        fail_if(&self.sync, "injected fsync failure")
+    }
+
+    /// `Err` if rollback truncates are switched to fail.
+    pub fn check_truncate(&self) -> io::Result<()> {
+        fail_if(&self.truncate, "injected truncate failure")
+    }
+}
+
+fn fail_if(flag: &AtomicBool, msg: &str) -> io::Result<()> {
+    if flag.load(Ordering::SeqCst) {
+        return Err(io::Error::other(msg.to_owned()));
+    }
+    Ok(())
 }
 
 #[test]
