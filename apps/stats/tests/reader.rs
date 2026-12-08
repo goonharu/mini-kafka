@@ -1,101 +1,19 @@
-//! `PartitionReader` against a fake single broker holding one partition of
-//! `chat` in memory. The broker answers Fetch at once (no long-poll).
+//! `PartitionReader` against the fake broker in `common`, holding one
+//! partition of `chat`.
+
+mod common;
 
 use std::time::Duration;
 
-use bytes::{Bytes, BytesMut};
-use futures_util::{SinkExt, StreamExt};
-use mk_protocol::{
-    BrokerMetadata, ErrorCode, FetchResponse, ListOffsetsRequest, ListOffsetsResponse, Message,
-    MetadataResponse, PartitionMetadata, Request, Response, TopicMetadata, encode_message_set,
-    frame_codec,
-};
 use mk_stats::reader::{Event, FetchSettings, PartitionReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tokio_util::codec::Framed;
 
 const TOPIC: &str = "chat";
 
-/// Starts a broker whose partition 0 holds one message per key, at offsets
-/// 0, 1, 2, ...; returns its address.
+/// A broker whose partition 0 of `chat` holds one message per key.
 async fn fake_broker(keys: &'static [&'static str]) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(serve(stream, addr.port(), keys));
-        }
-    });
-    addr.to_string()
-}
-
-async fn serve(stream: TcpStream, port: u16, keys: &'static [&'static str]) {
-    let log: Vec<Message> = keys
-        .iter()
-        .zip(0..)
-        .map(|(k, offset)| Message {
-            offset,
-            timestamp: 0,
-            key: Some(Bytes::from_static(k.as_bytes())),
-            value: Some(Bytes::from_static(b"hi")),
-        })
-        .collect();
-    let mut framed = Framed::new(stream, frame_codec());
-    while let Some(Ok(frame)) = framed.next().await {
-        let (header, request) = Request::decode(frame).unwrap();
-        let response = handle(request, port, &log);
-        let mut out = BytesMut::new();
-        response.encode(header.correlation_id, &mut out).unwrap();
-        if framed.send(out.freeze()).await.is_err() {
-            return;
-        }
-    }
-}
-
-fn handle(request: Request, port: u16, log: &[Message]) -> Response {
-    let high_watermark = i64::try_from(log.len()).unwrap();
-    match request {
-        Request::Metadata(_) => MetadataResponse {
-            brokers: vec![BrokerMetadata {
-                id: 1,
-                host: "127.0.0.1".to_owned(),
-                port,
-            }],
-            topics: vec![TopicMetadata {
-                name: TOPIC.to_owned(),
-                partitions: vec![PartitionMetadata { id: 0, leader: 1 }],
-            }],
-        }
-        .into(),
-        Request::ListOffsets(req) => {
-            let offset = match req.time {
-                ListOffsetsRequest::EARLIEST => 0,
-                ListOffsetsRequest::LATEST => high_watermark,
-                _ => return ListOffsetsResponse::failed(ErrorCode::Unknown).into(),
-            };
-            ListOffsetsResponse {
-                error: ErrorCode::None,
-                offset,
-            }
-            .into()
-        }
-        Request::Fetch(req) => {
-            if req.offset < 0 || req.offset > high_watermark {
-                return FetchResponse::failed(ErrorCode::OffsetOutOfRange).into();
-            }
-            let start = usize::try_from(req.offset).unwrap();
-            let mut set = BytesMut::new();
-            encode_message_set(&mut set, &log[start..]).unwrap();
-            FetchResponse {
-                error: ErrorCode::None,
-                high_watermark,
-                message_set: set.freeze(),
-            }
-            .into()
-        }
-        other => panic!("unexpected request {other:?}"),
-    }
+    common::fake_broker(TOPIC, 1, keys).await
 }
 
 /// Spawns a reader of `chat`/0 from `start`; returns its event receiver.
