@@ -1,5 +1,5 @@
 # Track 2: Coordination & Groups
-Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-08
+Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-09
 
 Paths: `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver`
 
@@ -7,12 +7,12 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M4: `apps/stats` (PLAN §1 demo steps 3–4) on `feat/stats-app`. Consumer groups (D13)
-are on main (#15, #16, #17).
+M4: `apps/stats` (PLAN §1 demo steps 3–4) is on main (#27), and so are consumer
+groups (D13; #15, #16, #17).
 
 ## Done on main
-- M0: etcd key layout + consumer API contract `docs/contracts/etcd-keys.md` (#12, draft;
-  DECISIONS.md D7, D10, D13, D14 win where they differ)
+- W6 / PLAN §6: etcd key layout contract `docs/contracts/etcd-keys.md` is **decided**
+  (matches D7, D9–D14; was the #12 draft). Its §8 (consumer API) moves into client.md.
 - Consumer groups in `mk-client` `group/` (#15, #16, #17), behind the `group` feature
   (D7; gates `etcd-client`, `getrandom`, `tracing`):
   - `Membership`: member key create-only on a 10 s lease, keep-alive every TTL/3, a
@@ -27,9 +27,7 @@ are on main (#15, #16, #17).
     (etcd-keys.md §7); `NotOwner` writes nothing
   - temporary `group::GroupError` (`Etcd`, `InvalidName`, `RebalanceFailed`,
     `NotOwner`), to be swapped for the shared `ClientError` (now on main with #6)
-
-## In progress
-- Branch `feat/stats-app`: `mk-stats` binary (`apps/stats`), a group member (D13):
+- `mk-stats` binary (`apps/stats`, #27), a group member (D13):
   - config from env: `MK_BOOTSTRAP` (default `localhost:9092`), `MK_ETCD_ENDPOINTS`
     (default `localhost:2379`), `MK_GROUP` (`stats`), `MK_TOPICS` (`chat`),
     `STATS_INTERVAL_SECS` (5)
@@ -43,13 +41,15 @@ are on main (#15, #16, #17).
     (lease revoked, so the others rebalance at once)
   - tests: unit (config, tally), reader against a fake broker, group loop against
     etcd + fake broker (`#[ignore]`)
+
+## In progress
 - Next: `GroupError` → `ClientError` swap (asks first), rejoin inside `mk-client`
   (parked).
 
 ## Ready for other tracks to use
 - `mk-client` `group::GroupMember` (join, rebalance, commit, close), on main.
-- `mk-stats` (once `feat/stats-app` merges): binary `mk-stats`, configured only by the
-  env variables above. For Compose: `MK_BOOTSTRAP=broker-1:9092,broker-2:9092,broker-3:9092`,
+- `mk-stats` (on main, #27): binary `mk-stats`, configured only by the env variables
+  under "Done on main". For Compose: `MK_BOOTSTRAP=broker-1:9092,broker-2:9092,broker-3:9092`,
   `MK_ETCD_ENDPOINTS=etcd:2379`. Build with `-p mk-stats`.
 
 ## Blocked on / needs from others
