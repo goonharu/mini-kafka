@@ -27,6 +27,14 @@ mod log_manager;
     not(test),
     expect(
         dead_code,
+        reason = "Log::open (reopen at startup) calls it in the next step"
+    )
+)]
+mod recover;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "open(), path() and read_at() are for crash recovery and retention (M3); only tests call them now"
     )
 )]
