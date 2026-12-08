@@ -242,10 +242,6 @@ impl Log {
     /// Fails with `Io(InvalidData)` on corruption before the active
     /// segment's tail, or with the I/O error of a file that cannot be
     /// opened; the caller fails only this partition.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "LogManager::open calls it in the next step")
-    )]
     pub(crate) fn open(dir: &Path, config: LogConfig) -> Result<Log> {
         config.validate()?;
         let mut logs = Vec::new();
