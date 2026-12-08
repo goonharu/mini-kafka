@@ -7,13 +7,13 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M0 (contracts, together): not started
+M0 (contracts, together): in progress
 
 ## Done on main
 - nothing yet (scaffold only)
 
 ## In progress
-- nothing yet
+- protocol contract draft (`docs/contracts/protocol.md`, branch `docs/protocol`)
 
 ## Ready for other tracks to use
 - nothing yet
