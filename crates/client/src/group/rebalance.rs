@@ -6,6 +6,7 @@ use std::time::Duration;
 use etcd_client::{Client, Compare, CompareOp, GetOptions, PutOptions, Txn, TxnOp, TxnOpResponse};
 
 use super::assign::assign_range;
+use super::commit::{PartitionOffset, commit_entries};
 use super::error::GroupError;
 use super::keys::{offset_key, owner_key, owners_prefix};
 use super::membership::Membership;
@@ -133,6 +134,43 @@ impl GroupMember {
             m.close().await?;
         }
         Err(GroupError::RebalanceFailed)
+    }
+
+    /// Commits `offsets` (next offset to read per partition) in one guarded etcd
+    /// transaction (D13, etcd-keys.md §7): every owner key must be on this member's
+    /// lease, else nothing is written and `NotOwner` is returned; the caller then
+    /// rebalances. A missing owner key also fails its compare.
+    ///
+    /// One entry per partition, at most 128 per call (etcd's default
+    /// `--max-txn-ops`); etcd rejects more, or a partition given twice, as `Etcd`.
+    /// Returns `NotOwner` after a failed rebalance closed the membership, and `Ok`
+    /// without contacting etcd for an empty list.
+    pub async fn commit(&mut self, offsets: &[PartitionOffset]) -> Result<(), GroupError> {
+        let Some(m) = &self.membership else {
+            return Err(GroupError::NotOwner);
+        };
+        let lease = m.lease_id();
+        let entries = commit_entries(&self.group, offsets)?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let compares: Vec<Compare> = entries
+            .iter()
+            .map(|e| Compare::lease(e.owner_key.as_str(), CompareOp::Equal, lease))
+            .collect();
+        let puts: Vec<TxnOp> = entries
+            .iter()
+            .map(|e| TxnOp::put(e.offset_key.as_str(), e.value.as_str(), None))
+            .collect();
+        let resp = self
+            .client
+            .txn(Txn::new().when(compares).and_then(puts))
+            .await?;
+        if resp.succeeded() {
+            Ok(())
+        } else {
+            Err(GroupError::NotOwner)
+        }
     }
 
     /// Leaves the group: revokes the lease, which deletes the member key and every

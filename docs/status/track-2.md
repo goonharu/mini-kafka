@@ -7,8 +7,8 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M2: consumer groups (D13). PR #15 (`feat/client-group`) open; `feat/client-rebalance`
-builds on it
+M2/M3: consumer groups (D13). PR #15 (`feat/client-group`) open; the
+`feat/client-rebalance` (#16) is open, stacked on #15; `feat/client-commit` builds on #16
 
 ## Done on main
 - M0: etcd key layout + consumer API contract `docs/contracts/etcd-keys.md` (#12, draft;
@@ -24,7 +24,7 @@ builds on it
     a "lease lost" signal, lease revoked on `close` (etcd-keys.md §5); etcd tests are
     `#[ignore]` and read `ETCD_ENDPOINTS`
   - temporary `group::GroupError` (`Etcd`, `InvalidName`; `RebalanceFailed` on
-    `feat/client-rebalance`) standing in for the shared
+    `feat/client-rebalance`, `NotOwner` on `feat/client-commit`) standing in for the shared
     `ClientError`; swapped once #6 lands `error.rs` on `main`. At the swap, map a
     `getrandom` failure in `Membership::join` (now `Etcd`) to a fitting `ClientError` variant
   - Algorithm 1 step 1 (D13, etcd-keys.md §6): `GroupSnapshot::read` gets members
@@ -35,7 +35,7 @@ builds on it
     `--max-txn-ops` 128)
   - `tracing` (optional, behind `group`) for warnings, e.g. each skipped malformed
     key; the app installs the subscriber (matches the broker on #14)
-- Branch `feat/client-rebalance` (on top of `feat/client-group`):
+- Branch `feat/client-rebalance` (PR #16, stacked on #15):
   - owner and offset keys (etcd-keys.md §6, §7); `RebalanceFailed` added to the
     temporary `GroupError`
   - `GroupMember::rebalance`, Algorithm 1 steps 1–6 (D13, etcd-keys.md §6): read at R
@@ -46,8 +46,14 @@ builds on it
     review); after 10 failed
     rounds close (revoke the lease) and return `RebalanceFailed`; on success return
     the owned partitions with their committed offsets (`None` = never committed)
-- Next: guarded commits (D13, etcd-keys.md §7), rejoin after a lost lease, then the
-  consumer fetch loop and assign mode (D14).
+- Branch `feat/client-commit` (on top of `feat/client-rebalance`):
+  - `NotOwner` added to the temporary `GroupError`
+  - `GroupMember::commit`, guarded commits (D13, etcd-keys.md §7): one txn per call
+    with a lease compare on each owner key and a put of each offset key (next offset
+    to read, no lease); any failed compare, including a missing owner key, writes
+    nothing and returns `NotOwner`; at most 128 partitions per call; `commit_entries`
+    builds the (owner key, offset key, value) triples
+- Next: rejoin after a lost lease, then the consumer fetch loop and assign mode (D14).
 
 ## Ready for other tracks to use
 - nothing yet
