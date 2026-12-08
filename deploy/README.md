@@ -61,6 +61,26 @@ dc run --rm mk consume chat --from-beginning --key-separator : -n 3  # T3: repla
 The replay shows the log is kept: a consumer can reread it from any offset (the paper's
 pull model).
 
+**Chat** (P4, needs the `chat` service from #25). Close T1 and T2 (Ctrl-C, Ctrl-D) and
+start two chat clients in the same room. Each needs a real terminal.
+
+```sh
+dc run --rm chat -u alice -r room1     # T1
+dc run --rm chat -u bob -r room1       # T2
+```
+
+Type in either one; both windows show the line a moment later. Point out:
+
+- **A room is a key** on the `chat` topic, so it lives on one partition (D7). The title
+  shows which one (`chat/P`), and each client reads **only that partition** (assign mode,
+  D14). That is the paper's reason for partitions: a consumer reads only what it needs.
+- **Your own line appears only after it comes back from the log**, so every window shows
+  exactly what the broker stored, in the same order.
+- **It is the same log as before:** a client that joins late loads the room's last 50
+  messages, and `room1:` lines typed into `mk produce` show up in the chat too.
+
+Esc or Ctrl-C leaves the chat.
+
 **3–4. Consumer group** (Track 2, `apps/stats`): steps go here once the stats service is
 in Compose: several stats instances split the partitions (Algorithm 1, D13), then one is
 killed and the rest take over from the committed offsets.
