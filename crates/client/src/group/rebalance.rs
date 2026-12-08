@@ -84,7 +84,10 @@ impl GroupMember {
 
     /// Runs Algorithm 1 once and returns the owned partitions with their committed
     /// offsets, plus a watch from the read revision + 1. When the watch reports a
-    /// change, the caller stops fetching and calls `rebalance` again.
+    /// change, the caller stops fetching and calls `rebalance` again. Every claim
+    /// round re-reads the group, so a member that read before another joined picks
+    /// up the new member set on its next round; the returned watch belongs to the
+    /// read the assignment was computed from.
     ///
     /// Errors: `Etcd` if etcd fails or the lease is already lost (rejoin is a later
     /// step); `RebalanceFailed` if claims still conflict after 10 rounds, in which
@@ -97,13 +100,14 @@ impl GroupMember {
             Some(m) => (m.consumer_id().to_owned(), m.lease_id()),
         };
 
-        // Step 1: read at revision R, watch from R + 1.
-        let snapshot = GroupSnapshot::read(&mut self.client, &self.group, &self.topics).await?;
-        let watch = GroupWatch::after(&mut self.client, &snapshot).await?;
-        // Step 3: compute from the revision-R read.
-        let targets = targets(&snapshot, &me);
-
         for round in 1..=MAX_ROUNDS {
+            // Step 1, every round: a member with a stale view must re-read, or a peer
+            // with the newer view keeps the partitions it claims for all 10 rounds.
+            // Read at revision R, watch from R + 1; the last round's watch is dropped.
+            let snapshot = GroupSnapshot::read(&mut self.client, &self.group, &self.topics).await?;
+            let watch = GroupWatch::after(&mut self.client, &snapshot).await?;
+            // Step 3: compute from the revision-R read.
+            let targets = targets(&snapshot, &me);
             // Step 2: release (no commit).
             self.release(lease).await?;
             // Step 4: claim.
@@ -118,7 +122,7 @@ impl GroupMember {
                     watch,
                 ));
             }
-            // Step 5: conflict. Release what was claimed, back off, retry.
+            // Step 5: conflict. Release what was claimed, back off, retry from step 1.
             self.release(lease).await?;
             if round < MAX_ROUNDS {
                 tokio::time::sleep(backoff(random_u64()?)).await;

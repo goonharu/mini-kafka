@@ -91,6 +91,49 @@ async fn two_members_split_the_partitions_by_range() {
     delete_topic(&mut c, &topic).await;
 }
 
+/// Arthur's #16 repro: A reads the group as {A} and starts claiming all 128
+/// partitions; B joins 5 ms later, reads {A, B} and claims its half. A must re-read
+/// on its next round instead of conflicting on B's half for all 10 rounds.
+#[tokio::test]
+#[ignore = "needs etcd at ETCD_ENDPOINTS"]
+async fn member_with_a_stale_view_rereads_and_takes_its_half() {
+    let mut c = client().await;
+    let (group, topic) = (fresh_name("g"), fresh_name("t"));
+    let all: Vec<i32> = (0..128).collect();
+    put_partitions(&mut c, &topic, &all).await;
+    let mut a = GroupMember::join(c.clone(), &group, "a", &[topic.as_str()], TTL)
+        .await
+        .unwrap();
+    let cb = c.clone();
+    let late_b = async {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let mut b = GroupMember::join(cb, &group, "b", &[topic.as_str()], TTL)
+            .await
+            .unwrap();
+        let r = b.rebalance().await;
+        (b, r)
+    };
+
+    let (ra, (b, rb)) = tokio::join!(a.rebalance(), late_b);
+    let (aa, _wa) = ra.expect("A re-reads instead of giving up");
+    let (ab, _wb) = rb.unwrap();
+
+    assert_eq!(aa.partitions.len(), 64, "A: {:?}", parts(&aa));
+    assert_eq!(ab.partitions.len(), 64, "B: {:?}", parts(&ab));
+    let mut union: Vec<i32> = aa
+        .partitions
+        .iter()
+        .chain(&ab.partitions)
+        .map(|o| o.partition)
+        .collect();
+    union.sort_unstable();
+    assert_eq!(union, all);
+
+    a.close().await.unwrap();
+    b.close().await.unwrap();
+    delete_topic(&mut c, &topic).await;
+}
+
 #[tokio::test]
 #[ignore = "needs etcd at ETCD_ENDPOINTS"]
 async fn survivor_takes_over_after_a_member_leaves() {
