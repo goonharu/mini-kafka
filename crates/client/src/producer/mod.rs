@@ -52,8 +52,12 @@ pub struct ProducerConfig {
     pub batch_bytes: usize,
     /// Longest a record waits for its batch to fill.
     pub linger: Duration,
-    /// Largest message set in one Produce request; a bigger single record
-    /// fails with [`ClientError::RecordTooLarge`]. Capped below the
+    /// Largest single message, measured whole including its 12-byte header
+    /// (D6). A bigger record fails with [`ClientError::RecordTooLarge`]
+    /// before anything is sent. Set it to the brokers' `max_message_bytes`;
+    /// it is capped at `max_request_bytes`, since a message must fit one request.
+    pub max_message_bytes: usize,
+    /// Largest message set in one Produce request. Capped below the
     /// protocol's 16 MiB frame limit.
     pub max_request_bytes: usize,
     /// Resends of a batch after a retriable error.
@@ -73,6 +77,7 @@ impl Default for ProducerConfig {
             client_id: "mk-producer".to_owned(),
             batch_bytes: 16 * 1024,
             linger: Duration::from_millis(5),
+            max_message_bytes: 1024 * 1024,
             max_request_bytes: 1024 * 1024,
             retries: 5,
             retry_backoff: Duration::from_millis(100),
@@ -176,10 +181,11 @@ impl Producer {
         cluster.refresh(&[]).await?;
 
         let max_request_bytes = config.max_request_bytes.min(MAX_SET_BYTES);
+        let max_message_bytes = config.max_message_bytes.min(max_request_bytes);
         let batch_bytes = config.batch_bytes.min(max_request_bytes);
         let queue_capacity = config.queue_capacity.max(1);
         let settings = Settings {
-            max_request_bytes,
+            max_message_bytes,
             retries: config.retries,
             retry_backoff: config.retry_backoff,
             request_timeout: config.request_timeout,
@@ -228,6 +234,7 @@ mod tests {
         assert_eq!(c.client_id, "mk-producer");
         assert_eq!(c.batch_bytes, 16 * 1024);
         assert_eq!(c.linger, Duration::from_millis(5));
+        assert_eq!(c.max_message_bytes, 1024 * 1024);
         assert_eq!(c.max_request_bytes, 1024 * 1024);
         assert_eq!(c.retries, 5);
         assert_eq!(c.retry_backoff, Duration::from_millis(100));

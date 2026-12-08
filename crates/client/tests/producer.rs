@@ -364,9 +364,40 @@ async fn lost_ack_is_resent_so_the_record_is_stored_at_least_once() {
 }
 
 #[tokio::test]
-async fn record_over_the_request_limit_fails_without_sending() {
+async fn record_over_the_message_limit_fails_without_sending() {
     let broker = FakeBroker::start(1).await;
     let producer = Producer::connect(ProducerConfig {
+        max_message_bytes: 64,
+        ..broker.config()
+    })
+    .await
+    .unwrap();
+    // 100 bytes of value plus the header is over 64; the whole message counts (D6).
+    let result = producer
+        .send(Record::new(TOPIC, vec![0u8; 100]))
+        .await
+        .unwrap()
+        .await;
+    assert!(matches!(
+        result,
+        Err(ClientError::RecordTooLarge { max: 64, .. })
+    ));
+    assert_eq!(broker.state().produce_requests, 0);
+
+    // A record just under the limit still goes through.
+    let ok = producer
+        .send(Record::new(TOPIC, vec![0u8; 8]))
+        .await
+        .unwrap()
+        .await;
+    assert!(ok.is_ok(), "{ok:?}");
+}
+
+#[tokio::test]
+async fn message_limit_is_capped_by_the_request_limit() {
+    let broker = FakeBroker::start(1).await;
+    let producer = Producer::connect(ProducerConfig {
+        max_message_bytes: 1024 * 1024,
         max_request_bytes: 64,
         ..broker.config()
     })
@@ -381,7 +412,6 @@ async fn record_over_the_request_limit_fails_without_sending() {
         result,
         Err(ClientError::RecordTooLarge { max: 64, .. })
     ));
-    assert_eq!(broker.state().produce_requests, 0);
 }
 
 #[tokio::test]

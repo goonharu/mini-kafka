@@ -33,7 +33,8 @@ pub(crate) enum Command {
 /// Settings the task needs, already clamped by `Producer::connect`.
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
-    pub(crate) max_request_bytes: usize,
+    /// Per-message limit (D6), already capped at the request limit.
+    pub(crate) max_message_bytes: usize,
     pub(crate) retries: u32,
     pub(crate) retry_backoff: Duration,
     pub(crate) request_timeout: Duration,
@@ -139,7 +140,7 @@ impl Sender {
             value: record.value,
         };
         let size = message.encoded_len();
-        let max = self.settings.max_request_bytes;
+        let max = self.settings.max_message_bytes;
         if size > max {
             return Err((ClientError::RecordTooLarge { size, max }, reply));
         }
