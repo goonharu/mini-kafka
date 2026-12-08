@@ -258,6 +258,10 @@ the watch from step 1.
 
 ## 8. Consumer API (to merge into client.md)
 
+> **Pointer:** decided by D14 (D5, D7 and D8 also apply). This section moves into
+> `client.md` (PLAN §6, Arthur); until then it stays here unchanged, and DECISIONS.md
+> wins where it differs. A later PR replaces it with a link.
+
 This section moves into `client.md` with the D# PR (client.md §1 already leaves
 `consumer/` and `group/` to Track 2).
 
@@ -380,14 +384,15 @@ above, plus:
   `ClientError` is marked **`#[non_exhaustive]`**, so later variants are not a breaking
   change either.
 
-## 9. Open questions
+## 9. Former open questions
 
-1. **`etcd-client` in the shared `mk-client` crate** (shared-crate decision). Group mode
-   needs `etcd-client`, but the CLI, chat TUI and gateway do not (they produce, or read
-   in assign mode, §8).
-   Proposed: a Cargo feature (e.g. `group`) in `mk-client` that gates **only the `group/`
-   module**. The consumer fetch loop (`consumer/`, including assign mode) is in every
-   build, so builds without the feature skip `etcd-client` and can still read.
-   *Alt:* a separate `mk-group` crate that depends on `mk-client`. The split is clean,
-   but it adds one more crate to the workspace (W2), and the consumer then has to use
-   `mk-client`'s shared modules from outside the crate.
+1. **`etcd-client` in the shared `mk-client` crate: decided (D7).** Group mode needs
+   `etcd-client`, but the CLI, chat TUI and gateway do not (they produce, or read in
+   assign mode, §8).
+   **Chosen:** the `group` Cargo feature in `mk-client` gates **only the `group/`
+   module** (with `etcd-client`, `getrandom` and `tracing`); it is off by default. The
+   consumer fetch loop (`consumer/`, including assign mode) is in every build, so builds
+   without the feature skip `etcd-client` and can still read.
+   *Rejected:* a separate `mk-group` crate that depends on `mk-client`. The split is
+   clean, but it adds one more crate to the workspace (W2), and the consumer then has to
+   use `mk-client`'s shared modules from outside the crate.
