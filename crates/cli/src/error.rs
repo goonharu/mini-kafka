@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io;
 
-use mk_client::ProducerError;
+use mk_client::ClientError;
 use mk_protocol::{CreateTopicRequest, DecodeError, EncodeError, ErrorCode};
 
 /// Why an `mk` command failed.
@@ -16,7 +16,7 @@ pub enum CliError {
     /// A response could not be decoded.
     Decode(DecodeError),
     /// The producer failed.
-    Producer(ProducerError),
+    Producer(ClientError),
     /// A broker answered with an error code.
     Broker {
         /// The code.
@@ -123,8 +123,8 @@ impl From<DecodeError> for CliError {
     }
 }
 
-impl From<ProducerError> for CliError {
-    fn from(e: ProducerError) -> Self {
+impl From<ClientError> for CliError {
+    fn from(e: ClientError) -> Self {
         Self::Producer(e)
     }
 }
@@ -171,8 +171,8 @@ mod tests {
     fn conversions_keep_the_source() {
         let e = CliError::from(io::Error::other("disk"));
         assert!(std::error::Error::source(&e).is_some());
-        let e = CliError::from(ProducerError::Closed);
-        assert!(matches!(e, CliError::Producer(ProducerError::Closed)));
+        let e = CliError::from(ClientError::Closed);
+        assert!(matches!(e, CliError::Producer(ClientError::Closed)));
         assert!(std::error::Error::source(&CliError::Timeout).is_none());
     }
 }
