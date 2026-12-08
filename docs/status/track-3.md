@@ -7,8 +7,8 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M1 protocol codec and producer, M2 `mk` CLI, M3 Docker Compose: on main.
-`mk consume` (assign mode): in review (#20).
+M1 protocol codec and producer, M2 `mk` CLI with `mk consume`, M3 Docker Compose: on main.
+`mk offsets` per-partition errors: in review.
 
 ## Done on main
 - protocol contract draft (`docs/contracts/protocol.md`, #3). Still a draft: it says
@@ -37,11 +37,7 @@ M1 protocol codec and producer, M2 `mk` CLI, M3 Docker Compose: on main.
   (`deploy/Dockerfile`, Rust 1.96.0 + protoc) with `mk-broker` and `mk`, built once by
   `broker-1` (`pull_policy: never`); no etcd host port; brokers `restart: on-failure:5`.
   See `deploy/README.md`.
-
-## In progress
-- `mk offsets` per-partition errors (branch `fix/cli-offsets-row-errors`, after the freeze):
-  a failed partition shows its error in its row, the rest still print, exit code 1.
-- `mk consume` (#20, branch `feat/cli-consume`, assign mode, D14): its own fetch loop in
+- `mk consume` (#20, assign mode, D14): its own fetch loop in
   `crates/cli`, one connection per partition (D5), ListOffsets for the start (latest,
   or earliest with `--from-beginning`), long-poll Fetch, partial tail dropped and CRCs
   checked (D5, D2), out-of-range reset with a warning (D8), leader refresh and back-off
@@ -51,18 +47,24 @@ M1 protocol codec and producer, M2 `mk` CLI, M3 Docker Compose: on main.
   cold build: a running `mk consume` prints new messages as they arrive (long-poll),
   each key stays on one partition in order, and `--from-beginning` replays everything.
 
+## In progress
+- `mk offsets` per-partition errors (branch `fix/cli-offsets-row-errors`, asked for by
+  Goon): a partition that cannot be read shows its error in its own row, the other rows
+  still print, and the command exits 1.
+
 ## Ready for other tracks to use
 - `mk-protocol` (all request/response bodies, `assign_offsets` for storage,
   `CreateTopicRequest::validate` for the broker).
 - `mk-client`: `Connection`, `Cluster`, `ClientError` (Track 2 can swap `GroupError`
   for `ClientError`), and the `Producer`.
-- `mk` for manual tests: `mk create`, `mk produce`, `mk topics`, `mk offsets`.
+- `mk` for manual tests: `mk create`, `mk produce`, `mk topics`, `mk offsets`,
+  `mk consume`.
 - Compose for apps (e.g. `apps/stats`): add a service on `image: mini-kafka:dev` (or
   its own build) in the default network; bootstrap from
   `broker-1:9092,broker-2:9092,broker-3:9092`, etcd at `etcd:2379`.
 
 ## Blocked on / needs from others
-- #20: Goon's review and merge.
+- `fix/cli-offsets-row-errors`: Goon's review and merge.
 - Demo in Compose on main: the broker's Produce and Fetch (#19, Track 1) and storage
   (#8–#11) merged.
 - Demo steps 3–4: Track 2's `apps/stats` (consumer groups).
