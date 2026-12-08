@@ -1,0 +1,5 @@
+# Read by BuildKit for deploy/Dockerfile only; the context is the repo root.
+target
+.git
+.claude
+CLAUDE.md

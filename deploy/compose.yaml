@@ -1,0 +1,88 @@
+# Mini Kafka, Phase 1 (P5): 3 brokers + etcd on one machine.
+#
+#   docker compose -f deploy/compose.yaml up -d --build
+#   docker compose -f deploy/compose.yaml run --rm mk topics
+#
+# Clients reach brokers by their Compose names (broker-1:9092, ...), which is
+# what each broker advertises in etcd (D12). So clients run inside this network:
+# `mk` through `docker compose run`, the stats app as a service.
+# `docker compose down` gives a fresh cluster: no volumes, because a restarted
+# broker needs a fresh data dir and a fresh etcd until log reopen (PLAN §5).
+
+name: mini-kafka
+
+# Only broker-1 builds the image; every other service reuses it by name, so
+# a cold `up --build` builds it once instead of three times in parallel.
+x-broker: &broker
+  image: mini-kafka:dev
+  pull_policy: never # local image only: never look for it on Docker Hub
+  depends_on: [etcd]
+  # A broker restarted on old data fails until log reopen (PLAN §5); give up
+  # after 5 tries instead of looping.
+  restart: on-failure:5
+  environment: &broker-env
+    MK_BIND_ADDR: 0.0.0.0:9092
+    MK_ETCD_ENDPOINTS: etcd:2379
+    MK_DATA_DIR: /data
+    RUST_LOG: info
+
+services:
+  etcd:
+    image: gcr.io/etcd-development/etcd:v3.6.15
+    command:
+      - etcd
+      - --name=etcd
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd:2379
+    # No published port: etcd has no password, and a host port clashes with
+    # other dev etcds. Use `docker compose exec etcd etcdctl ...` instead.
+
+  broker-1:
+    <<: *broker
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      <<: *broker-env
+      MK_BROKER_ID: "1"
+      MK_ADVERTISED_ADDR: broker-1:9092
+
+  broker-2:
+    <<: *broker
+    environment:
+      <<: *broker-env
+      MK_BROKER_ID: "2"
+      MK_ADVERTISED_ADDR: broker-2:9092
+
+  broker-3:
+    <<: *broker
+    environment:
+      <<: *broker-env
+      MK_BROKER_ID: "3"
+      MK_ADVERTISED_ADDR: broker-3:9092
+
+  # Creates the demo's `chat` topic once all 3 brokers are registered, so
+  # CreateTopic spreads its partitions over all of them (D11), then exits.
+  create-topics:
+    image: mini-kafka:dev
+    pull_policy: never
+    depends_on: [broker-1, broker-2, broker-3]
+    restart: on-failure
+    environment:
+      MK_BOOTSTRAP: broker-1:9092,broker-2:9092,broker-3:9092
+      BROKERS: "3"
+      TOPIC: chat
+      PARTITIONS: "6"
+    volumes:
+      - ./create-topics.sh:/create-topics.sh:ro
+    entrypoint: ["/bin/sh", "/create-topics.sh"]
+
+  # The CLI, for `docker compose run --rm mk <command>`. Not started by `up`.
+  mk:
+    image: mini-kafka:dev
+    pull_policy: never
+    profiles: [tools]
+    environment:
+      MK_BOOTSTRAP: broker-1:9092,broker-2:9092,broker-3:9092
+    entrypoint: ["mk"]
