@@ -13,6 +13,21 @@ name: mini-kafka
 
 # Only broker-1 builds the image; every other service reuses it by name, so
 # a cold `up --build` builds it once instead of three times in parallel.
+# The stats app (Track 2, apps/stats): one member of the consumer group
+# `stats` (D13). It takes no arguments, only these variables. Started by `up`;
+# the demo stops and starts single instances to show a rebalance.
+x-stats: &stats
+  image: mini-kafka:dev
+  pull_policy: never
+  depends_on: [etcd]
+  environment:
+    MK_BOOTSTRAP: broker-1:9092,broker-2:9092,broker-3:9092
+    MK_ETCD_ENDPOINTS: etcd:2379
+    MK_GROUP: stats
+    MK_TOPICS: chat
+    STATS_INTERVAL_SECS: 5
+  entrypoint: ["mk-stats"]
+
 x-broker: &broker
   image: mini-kafka:dev
   pull_policy: never # local image only: never look for it on Docker Hub
@@ -77,6 +92,12 @@ services:
     volumes:
       - ./create-topics.sh:/create-topics.sh:ro
     entrypoint: ["/bin/sh", "/create-topics.sh"]
+
+  # Two members of the `stats` group split the topic's partitions (Algorithm 1,
+  # D13). `docker compose stop stats-1` leaves the group at once (SIGTERM:
+  # commit, revoke the lease); `kill` lets the 10 s lease expire instead.
+  stats-1: *stats
+  stats-2: *stats
 
   # The CLI, for `docker compose run --rm mk <command>`. Not started by `up`.
   mk:
