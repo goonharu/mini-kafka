@@ -7,6 +7,8 @@
 
 pub mod conn;
 pub mod error;
+#[cfg(feature = "group")]
+pub mod group;
 pub mod metadata;
 pub mod producer;
 
