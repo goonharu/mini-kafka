@@ -151,17 +151,23 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
   reused. A restarted consumer is a new member. (§7 relies on this.)
 - On start a consumer grants a lease (TTL **10 s**, keep-alive every TTL/3), then writes
   its member key in a transaction that succeeds only if the key does not exist.
+  Built as `Membership::join` (#15).
 - A crashed consumer's member key, and every owner key on the same lease (§6), disappear
   within one TTL. The rest of the group then rebalances.
 - On clean shutdown the consumer revokes its lease, so the group rebalances at once
   instead of waiting for the TTL.
-- **If keep-alive fails**, the consumer must assume its lease, member key and owner keys
-  are gone: it stops fetching, drops every buffered record, and rejoins with a new lease
-  (a new member, then a rebalance, §6). Otherwise a consumer cut off from etcd keeps
-  delivering records from partitions that already have a new owner; the guarded commit
-  (§7) stops its commits, but not its deliveries.
-- *Alt:* no lease; members write heartbeat timestamps and a sweeper deletes stale ones.
-  Same clock and timeout problems as §3 alt, plus a sweeper process to run.
+- **If keep-alive fails** (a renewal fails, etcd reports the lease gone, or no answer
+  arrives before the lease would expire), `mk-client` **marks the member lost**
+  (`Membership::is_lost`, `lost_signal`), and `rebalance` (§6) then returns `Etcd`. The
+  lease, member key and owner keys must be assumed gone. The **app** stops fetching,
+  drops every buffered record, and rejoins as a new member with a new consumer id and a
+  new lease, then rebalances (`apps/stats` does this, #27). Otherwise a consumer cut off
+  from etcd keeps delivering records from partitions that already have a new owner; the
+  guarded commit (§7) stops its commits, but not its deliveries. Rejoining inside
+  `mk-client` is future work.
+- *Rejected:* no lease; members write heartbeat timestamps and a sweeper deletes stale
+  ones. Same clock and timeout problems as the §3 rejected option, plus a sweeper process
+  to run.
 
 ## 6. Partition ownership (Algorithm 1)
 
@@ -169,17 +175,24 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 /mk/groups/<group>/owners/<topic>/<p>  ->  consumer_id   (on the owner's member lease)
 ```
 
-Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2011):
+Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2011)
+(D13). Built as `GroupMember::rebalance` (#16), which returns the owned partitions and
+the watch from step 1.
 
 1. **Read, then watch from the same revision:** C reads `/mk/groups/<G>/members/` and,
    for each subscribed topic, `/mk/topics/<topic>/partitions/` in **one transaction**, so
    both come from one etcd revision R. It then watches all of those prefixes starting at
    R+1 (`WatchOptions::with_start_revision`). A member that joins between the read and
-   the watch is still seen. Any watch event starts a rebalance, which repeats this step.
-   A broker going down does not change the set of partitions, because placement is
+   the watch is still seen. Any watch event starts a rebalance: the caller stops
+   fetching and calls `rebalance` again. A canceled watch (e.g. its start revision was
+   compacted) is an error, and the caller also rebalances. One read is one transaction,
+   so at most **127 subscribed topics** (etcd's default `--max-txn-ops` is 128). A
+   broker going down does not change the set of partitions, because placement is
    static (§4).
-2. **Release:** C stops fetching and deletes its own owner keys. It does **not**
-   commit: only offsets already written by `commit()` (§7, §8) count. Records polled
+2. **Release:** C deletes its own owner keys, each delete guarded by a lease compare, so
+   a key that already has a new owner stays. `rebalance` does **not** commit: only
+   offsets already written by `commit()` (§7) count. The app may call `commit()` itself
+   before calling `rebalance` (`apps/stats` does on a watch event, #27). Records polled
    but not committed are delivered again to the next owner (at-least-once, P3).
 3. **Compute** from the revision-R read (step 1), per subscribed topic T: P_T = T's
    partitions sorted numerically; C_T = the members subscribed to T, sorted by
@@ -190,17 +203,18 @@ Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2
    if the owner key **does not exist**, and then writes it with C's member lease.
 5. **Conflict:** if any claim fails (a peer has not released yet), C releases everything
    it claimed (without committing, as in step 2), waits a random 100–500 ms, and retries
-   from step 2. After 10 failed rounds it **closes first** (releases its owner keys and
-   revokes its lease, as `close` does, §8), then returns `RebalanceFailed`. If it stayed
-   a member, the others would leave its range to it and those partitions would go
-   unread.
-6. **Resume:** C reads the committed offset (§7) of each owned partition and starts
-   fetching.
+   **from step 1**: every round re-reads and watches again, so a member with a stale view
+   catches up (#16 review). After 10 failed rounds it **closes first** (releases its
+   owner keys and revokes its lease, as `close` does, §8), then returns
+   `RebalanceFailed`. If it stayed a member, the others would leave its range to it and
+   those partitions would go unread.
+6. **Resume:** C reads the committed offset (§7) of each owned partition (`None` = never
+   committed, so the reset policy applies, §8) and the caller starts fetching.
 
 - Every member runs the same deterministic computation, so once the member set stops
   changing, all claims succeed. The owner key is on the member's lease, so a crashed
   owner never blocks a partition for longer than one TTL.
-- *Alt:* one group leader, elected through an etcd lease key, computes the whole
+- *Rejected:* one group leader, elected through an etcd lease key, computes the whole
   assignment and writes it. Others only read their share (modern Kafka: the group
   leader assigns). No claim races, but leader election, leader failover and "assignment
   ready" signalling are extra moving parts.
@@ -218,23 +232,27 @@ Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2
   stated in storage.md §3 for Track 2's consumer section). `commit` stores last returned
   offset + 1 (§8).
 - No lease: committed offsets outlive the consumers that wrote them.
-- **Guarded commit:** a commit is a transaction that succeeds only if the owner key
-  `/mk/groups/<G>/owners/<topic>/<p>` is **attached to this consumer's lease** (etcd
-  compare on the key's lease). If it fails, C no longer owns the partition: the commit is
-  dropped, `commit` returns `NotOwner`, and C rebalances.
+- **Guarded commit (D13), built as `GroupMember::commit` (#17):** a commit is a
+  transaction that succeeds only if the owner key `/mk/groups/<G>/owners/<topic>/<p>` is
+  **attached to this consumer's lease** (etcd compare on the key's lease). A missing
+  owner key also fails the compare. If it fails, C no longer owns the partition: nothing
+  is written, `commit` returns `NotOwner`, and the caller rebalances. After a failed
+  rebalance closed the member (§6 step 5), `commit` returns `NotOwner`.
 - **One `commit()` = one transaction** for all partitions it covers: one lease compare
   and one put per partition, so `NotOwner` is all-or-nothing. At most **128 partitions**
-  per commit, etcd's default `--max-txn-ops`.
-  *Alt:* one transaction per partition (or several transactions for more than 128): no
-  size limit, but a commit can then half-succeed, and the caller must work out which
-  partitions were stored.
+  per commit, etcd's default `--max-txn-ops`; etcd rejects more (or a partition given
+  twice) as `Etcd`. An empty commit returns `Ok` without contacting etcd.
+  *Rejected:* one transaction per partition (or several transactions for more than
+  128): no size limit, but a commit can then half-succeed, and the caller must work out
+  which partitions were stored.
 - The lease compare and the per-process consumer id (§5) together stop a stale instance
   from committing over the new owner. That instance's lease is gone, or it is a
   different lease.
 - The lease compare is verified by Arthur in the #12 review (etcd-client 0.21.1,
-  `Compare::lease(key, CompareOp, lease_id)`).
+  `Compare::lease(key, CompareOp, lease_id)`) and by the etcd tests in #17
+  (`crates/client/tests/commit_etcd.rs`).
 - A missing offset key means "never committed": the consumer applies its reset policy (§8).
-- *Alt:* plain put without a guard. At-least-once tolerates it, because the new owner
+- *Rejected:* plain put without a guard. At-least-once tolerates it, because the new owner
   re-reads from wherever the offset ended up. But a slow stale consumer can move the
   offset **backwards** (duplicates) or **forwards** past messages nobody processed (loss).
 
