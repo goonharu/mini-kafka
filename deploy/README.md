@@ -17,14 +17,14 @@ docker compose -f deploy/compose.yaml run --rm -i mk produce chat --key-separato
 docker compose -f deploy/compose.yaml run --rm mk offsets chat
 ```
 
-`mk consume chat` and the stats app join once Track 2's consumer lands.
+`mk consume chat` comes with #20; the stats app joins once Track 2's consumer lands.
 
 ## How it fits together
 
 | Service | What | Settings |
 |---|---|---|
-| `etcd` | coordination (D10, D12) | port 2379 is published for `etcdctl` on the host |
-| `broker-1..3` | `mk-broker`, ids 1–3 | bind `0.0.0.0:9092`, advertise `broker-N:9092` (D12) |
+| `etcd` | coordination (D10, D12) | no host port (no password); use `exec etcd etcdctl` |
+| `broker-1..3` | `mk-broker`, ids 1–3 | bind `0.0.0.0:9092`, advertise `broker-N:9092` (D12); `restart: on-failure:5` |
 | `create-topics` | waits for 3 brokers, then `mk create chat --partitions 6 --if-not-exists`, then exits | `TOPIC`, `PARTITIONS`, `BROKERS` |
 | `mk` | the CLI, only with `run` (profile `tools`) | `MK_BOOTSTRAP` = the 3 brokers |
 
@@ -37,7 +37,8 @@ docker compose -f deploy/compose.yaml run --rm mk offsets chat
   (PLAN §5), a broker restart needs a fresh data dir and a fresh etcd anyway, so the demo
   kills a consumer, not a broker.
 - **Image:** one `mini-kafka:dev` image with `mk-broker` and `mk`, built with Rust 1.96.0
-  and `protoc` (needed by `etcd-client`).
+  and `protoc` (needed by `etcd-client`). Only `broker-1` has `build:`; the other services
+  reuse the image by name, so a cold `up --build` builds it once.
 
 ## Checks
 

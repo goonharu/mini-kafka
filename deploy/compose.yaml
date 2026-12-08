@@ -11,13 +11,14 @@
 
 name: mini-kafka
 
+# Only broker-1 builds the image; every other service reuses it by name, so
+# a cold `up --build` builds it once instead of three times in parallel.
 x-broker: &broker
-  build:
-    context: ..
-    dockerfile: deploy/Dockerfile
   image: mini-kafka:dev
   depends_on: [etcd]
-  restart: on-failure
+  # A broker restarted on old data fails until log reopen (PLAN §5); give up
+  # after 5 tries instead of looping.
+  restart: on-failure:5
   environment: &broker-env
     MK_BIND_ADDR: 0.0.0.0:9092
     MK_ETCD_ENDPOINTS: etcd:2379
@@ -33,11 +34,14 @@ services:
       - --data-dir=/etcd-data
       - --listen-client-urls=http://0.0.0.0:2379
       - --advertise-client-urls=http://etcd:2379
-    ports:
-      - "2379:2379" # for etcdctl from the host
+    # No published port: etcd has no password, and a host port clashes with
+    # other dev etcds. Use `docker compose exec etcd etcdctl ...` instead.
 
   broker-1:
     <<: *broker
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
     environment:
       <<: *broker-env
       MK_BROKER_ID: "1"
