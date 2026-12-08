@@ -23,13 +23,6 @@ mod error;
 mod index;
 mod log;
 mod log_manager;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Log::open (reopen at startup) calls it in the next step"
-    )
-)]
 mod recover;
 #[cfg_attr(
     not(test),
