@@ -261,6 +261,9 @@ the watch from step 1.
 > **Pointer:** decided by D14 (D5, D7 and D8 also apply). This section moves into
 > `client.md` (PLAN §6, Arthur); until then it stays here unchanged, and DECISIONS.md
 > wins where it differs. A later PR replaces it with a link.
+> Implemented on main instead: `group::GroupMember` (join, rebalance, commit(offsets),
+> close); no `Consumer` type or assign-mode library yet (`mk consume` and `mk-stats`
+> each have their own fetch loop). D5 and D8 settle the fetch and reset points.
 
 This section moves into `client.md` with the D# PR (client.md §1 already leaves
 `consumer/` and `group/` to Track 2).
