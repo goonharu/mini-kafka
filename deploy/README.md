@@ -8,16 +8,64 @@ docker compose -f deploy/compose.yaml logs -f create-topics
 docker compose -f deploy/compose.yaml run --rm mk topics
 ```
 
-## The demo (PLAN §1)
+## Demo runbook (PLAN §1)
+
+**Before the demo.** Build the image ahead of time (a cold build takes a few minutes), then
+start from a clean cluster:
 
 ```sh
-# Produce: lines like `room1:hello`, key before the ':' (one room = one partition).
-docker compose -f deploy/compose.yaml run --rm -i mk produce chat --key-separator :
-# Offsets per partition.
-docker compose -f deploy/compose.yaml run --rm mk offsets chat
+alias dc='docker compose -f deploy/compose.yaml'   # in every terminal, from the repo root
+dc build
+dc down                                            # forget any earlier run
 ```
 
-`mk consume chat` comes with #20; the stats app joins once Track 2's consumer lands.
+Open three terminals: **T1** consumer, **T2** producer, **T3** commands and stats.
+
+**0. Start the cluster** (T3). etcd, 3 brokers, then a job that creates `chat`.
+
+```sh
+dc up -d
+dc logs create-topics        # "created topic "chat" with 6 partitions" + the placement table
+```
+
+**1. Topic placement** (T3). The 6 partitions are spread round-robin over the 3 brokers
+from a random start (D11), and placement never moves.
+
+```sh
+dc run --rm mk topics
+dc run --rm mk create demo --partitions 3     # optional: create one live
+```
+
+**5 → 2. Live consumer, then produce.** Start the consumer first so the audience sees
+messages arrive. `mk consume` reads every partition directly (assign mode, D14), one
+long-poll Fetch per partition: it prints a message the moment it is stored.
+
+```sh
+dc run --rm mk consume chat -v                          # T1: waits
+dc run --rm mk produce chat --key-separator :           # T2: type lines, Ctrl-D to end
+```
+
+Type in T2, one per line: `room1:hello`, `room2:hi`, `room1:how are you`. T1 shows each
+one at once as `partition P offset O key room1: hello`. Point out:
+
+- **Same room, same partition, in order:** the key is hashed to pick the partition (D7),
+  and order holds within a partition.
+- **Offsets count 0, 1, 2… per partition** (D3). Each message was fsynced to disk before
+  the producer got its ack (D8).
+
+```sh
+dc run --rm mk offsets chat                                          # T3: messages per partition
+dc run --rm mk consume chat --from-beginning --key-separator : -n 3  # T3: replay from offset 0
+```
+
+The replay shows the log is kept: a consumer can reread it from any offset (the paper's
+pull model).
+
+**3–4. Consumer group** (Track 2, `apps/stats`): steps go here once the stats service is
+in Compose: several stats instances split the partitions (Algorithm 1, D13), then one is
+killed and the rest take over from the committed offsets.
+
+**Reset between rehearsals:** `dc down`, then `dc up -d`. Nothing is kept (no volumes).
 
 ## How it fits together
 
@@ -48,3 +96,12 @@ docker compose -f deploy/compose.yaml exec etcd etcdctl get /mk/brokers --prefix
 ```
 
 The second line should list 3 brokers with their advertised addresses.
+
+**If something looks wrong during the demo:**
+
+- `dc ps -a`: a broker that exited shows here; `dc logs broker-2` says why.
+- `mk topics` shows `-1` as a leader: that broker's etcd lease expired (D12). Partitions
+  are pinned, so they come back only when that broker re-registers.
+- `mk consume` prints a `warning:` line and keeps retrying with back-off; it carries on
+  by itself once the broker answers again.
+- Anything stranger: `dc down`, then `dc up -d` (a few seconds once the image is built).
