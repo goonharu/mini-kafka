@@ -7,7 +7,8 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M1 protocol codec and producer, M2 `mk` CLI: on main. M3 Docker Compose: in review (#18).
+M1 protocol codec and producer, M2 `mk` CLI, M3 Docker Compose: on main.
+`mk consume` (assign mode): in review (#20).
 
 ## Done on main
 - protocol contract draft (`docs/contracts/protocol.md`, #3). Still a draft: it says
@@ -30,18 +31,23 @@ M1 protocol codec and producer, M2 `mk` CLI: on main. M3 Docker Compose: in revi
 - `mk` CLI (#7): `mk create` (`--partitions`, `--if-not-exists`), `mk produce` (stdin
   lines, `--key`, `--key-separator`, `--partition`, `-v`), `mk topics`, `mk offsets`;
   bootstrap from `-b` or `MK_BOOTSTRAP`.
+- Docker Compose (#18; P5 Phase 1, W6): `deploy/compose.yaml` with etcd + `broker-1..3`
+  (advertise `broker-N:9092`, D12), a `create-topics` job that waits for all 3 brokers
+  then makes `chat` with 6 partitions (D11), and `mk` for `docker compose run`. One image
+  (`deploy/Dockerfile`, Rust 1.96.0 + protoc) with `mk-broker` and `mk`, built once by
+  `broker-1` (`pull_policy: never`); no etcd host port; brokers `restart: on-failure:5`.
+  See `deploy/README.md`.
 
 ## In progress
-- Docker Compose (#18, branch `feat/deploy-compose`; P5 Phase 1, W6): `deploy/compose.yaml`
-  with etcd + `broker-1..3` (advertise `broker-N:9092`, D12), a `create-topics` job that
-  waits for all 3 brokers then makes `chat` with 6 partitions (D11), and `mk` for
-  `docker compose run`. One image (`deploy/Dockerfile`, Rust 1.96.0 + protoc) with
-  `mk-broker` and `mk`. See `deploy/README.md`.
-  Tested 2026-12-08 with the broker's #19 and `mk consume` (#20) merged in, from a cold
-  build: all 3 brokers register, `chat` is placed round-robin over them, `mk produce`
-  stores each key on one partition in order, and a running `mk consume` prints new
-  messages as they arrive (long-poll). Review fixes: only `broker-1` builds the image,
-  `pull_policy: never`, no etcd host port, brokers `restart: on-failure:5`.
+- `mk consume` (#20, branch `feat/cli-consume`, assign mode, D14): its own fetch loop in
+  `crates/cli`, one connection per partition (D5), ListOffsets for the start (latest,
+  or earliest with `--from-beginning`), long-poll Fetch, partial tail dropped and CRCs
+  checked (D5, D2), out-of-range reset with a warning (D8), leader refresh and back-off
+  on errors. Flags `-p`, `-n`, `--max-wait-ms`, `-v`, `--key-separator` (round-trips
+  with `mk produce`). Can move onto Track 2's consumer once it lands.
+  Tested 2026-12-08 against the fake broker and in Compose with the broker's #19 from a
+  cold build: a running `mk consume` prints new messages as they arrive (long-poll),
+  each key stays on one partition in order, and `--from-beginning` replays everything.
 
 ## Ready for other tracks to use
 - `mk-protocol` (all request/response bodies, `assign_offsets` for storage,
@@ -49,14 +55,15 @@ M1 protocol codec and producer, M2 `mk` CLI: on main. M3 Docker Compose: in revi
 - `mk-client`: `Connection`, `Cluster`, `ClientError` (Track 2 can swap `GroupError`
   for `ClientError`), and the `Producer`.
 - `mk` for manual tests: `mk create`, `mk produce`, `mk topics`, `mk offsets`.
-- For apps in Compose (e.g. `apps/stats`), once #18 merges: join the default network
-  and bootstrap from `broker-1:9092,broker-2:9092,broker-3:9092`, etcd at `etcd:2379`.
+- Compose for apps (e.g. `apps/stats`): add a service on `image: mini-kafka:dev` (or
+  its own build) in the default network; bootstrap from
+  `broker-1:9092,broker-2:9092,broker-3:9092`, etcd at `etcd:2379`.
 
 ## Blocked on / needs from others
-- #18: Goon's review and merge.
-- End-to-end produce in Compose: storage (#8–#11) on main and the broker's Produce and
-  Fetch handlers (Track 1).
-- `mk consume`: Track 2's consumer in assign mode (D14).
+- #20: Goon's review and merge.
+- Demo in Compose on main: the broker's Produce and Fetch (#19, Track 1) and storage
+  (#8–#11) merged.
+- Demo steps 3–4: Track 2's `apps/stats` (consumer groups).
 
 ## Contract change requests
 - none

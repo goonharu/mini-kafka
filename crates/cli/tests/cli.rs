@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use bytes::BytesMut;
 use futures_util::{SinkExt, StreamExt};
 use mk_protocol::{
-    BrokerMetadata, CreateTopicResponse, ErrorCode, ListOffsetsRequest, ListOffsetsResponse,
-    Message, MetadataResponse, PartitionMetadata, ProduceResponse, Request, Response,
-    TopicMetadata, assign_offsets, decode_message_set, frame_codec,
+    BrokerMetadata, CreateTopicResponse, ErrorCode, FetchResponse, ListOffsetsRequest,
+    ListOffsetsResponse, Message, MetadataResponse, PartitionMetadata, ProduceResponse, Request,
+    Response, TopicMetadata, assign_offsets, decode_message_set, encode_message_set, frame_codec,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -151,6 +151,28 @@ fn handle(request: Request, port: u16, partitions: i32, log: &Log, created: &Cre
             }
             .into()
         }
+        Request::Fetch(req) => {
+            // Answers at once (no long-poll), like a broker before it has one.
+            if !known(&req.topic, req.partition) {
+                return FetchResponse::failed(ErrorCode::UnknownTopicOrPartition).into();
+            }
+            let partition_log = log.get(&req.partition).map_or(&[][..], Vec::as_slice);
+            let high_watermark = i64::try_from(partition_log.len()).unwrap();
+            let Ok(start) = usize::try_from(req.offset) else {
+                return FetchResponse::failed(ErrorCode::OffsetOutOfRange).into();
+            };
+            if req.offset > high_watermark {
+                return FetchResponse::failed(ErrorCode::OffsetOutOfRange).into();
+            }
+            let mut set = BytesMut::new();
+            encode_message_set(&mut set, &partition_log[start..]).unwrap();
+            FetchResponse {
+                error: ErrorCode::None,
+                high_watermark,
+                message_set: set.freeze(),
+            }
+            .into()
+        }
         Request::CreateTopic(req) => {
             if let Err(error) = req.validate() {
                 return CreateTopicResponse { error }.into();
@@ -164,7 +186,6 @@ fn handle(request: Request, port: u16, partitions: i32, log: &Log, created: &Cre
             };
             CreateTopicResponse { error }.into()
         }
-        other => panic!("fake broker got an unexpected request: {other:?}"),
     }
 }
 
@@ -395,7 +416,106 @@ async fn help_lists_the_commands() {
     let out = mk(&["--help"], "", None).await;
     assert!(out.status.success());
     let stdout = text(&out.stdout);
-    for command in ["create", "produce", "topics", "offsets"] {
+    for command in ["create", "produce", "topics", "offsets", "consume"] {
         assert!(stdout.contains(command), "{stdout}");
     }
+}
+
+/// Runs `mk` with `args` and no stdin, giving up after 20 s.
+async fn mk_with_limit(args: &[&str]) -> Output {
+    let run = mk(args, "", None);
+    tokio::time::timeout(std::time::Duration::from_secs(20), run)
+        .await
+        .expect("mk did not finish within 20 s")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consume_from_beginning_reads_every_partition() {
+    let broker = FakeBroker::start(2).await;
+    let addr = broker.addr.clone();
+    mk(&["-b", &addr, "produce", TOPIC, "-p", "0"], "a\nb\n", None).await;
+    mk(&["-b", &addr, "produce", TOPIC, "-p", "1"], "c\n", None).await;
+
+    let out = mk_with_limit(&[
+        "-b",
+        &addr,
+        "consume",
+        TOPIC,
+        "--from-beginning",
+        "-n",
+        "3",
+        "-v",
+    ])
+    .await;
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    let mut lines: Vec<&str> = stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "partition 0 offset 0: a",
+            "partition 0 offset 1: b",
+            "partition 1 offset 0: c",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consume_prints_messages_produced_after_it_starts() {
+    let broker = FakeBroker::start(1).await;
+    let addr = broker.addr.clone();
+    mk(&["-b", &addr, "produce", TOPIC], "old\n", None).await;
+
+    let consumer = tokio::spawn({
+        let addr = addr.clone();
+        async move { mk_with_limit(&["-b", &addr, "consume", TOPIC, "-n", "2"]).await }
+    });
+    // Give the consumer time to find the latest offset before producing.
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    mk(&["-b", &addr, "produce", TOPIC], "new1\nnew2\n", None).await;
+
+    let out = consumer.await.unwrap();
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "new1\nnew2\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consume_key_separator_round_trips_with_produce() {
+    let broker = FakeBroker::start(1).await;
+    let addr = broker.addr.clone();
+    let lines = "room-1:hello\nroom-2:bye\n";
+    mk(
+        &["-b", &addr, "produce", TOPIC, "--key-separator", ":"],
+        lines,
+        None,
+    )
+    .await;
+
+    let args = [
+        "-b",
+        &addr,
+        "consume",
+        TOPIC,
+        "--from-beginning",
+        "-n",
+        "2",
+        "--key-separator",
+        ":",
+    ];
+    let out = mk_with_limit(&args).await;
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), lines);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consume_a_missing_topic_or_partition_fails_at_once() {
+    let broker = FakeBroker::start(1).await;
+    let out = mk_with_limit(&["-b", &broker.addr, "consume", "nope"]).await;
+    assert!(!out.status.success());
+    assert_eq!(text(&out.stderr), "mk: topic \"nope\" does not exist\n");
+
+    let out = mk_with_limit(&["-b", &broker.addr, "consume", TOPIC, "-p", "5"]).await;
+    assert!(!out.status.success());
+    assert_eq!(text(&out.stderr), "mk: topic \"chat\" has no partition 5\n");
 }
