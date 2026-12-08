@@ -6,8 +6,8 @@
 //! it first tries to leave (revoke the old lease, at most [`LEAVE_TIMEOUT`]),
 //! since keep-alive can fail while etcd still holds the lease and its owner
 //! keys, then joins again as a new member (new consumer id). On Ctrl-C or
-//! SIGTERM it commits and leaves the group, so the others rebalance at once
-//! instead of after the lease expires.
+//! SIGTERM it commits and leaves the group (also at most [`LEAVE_TIMEOUT`]),
+//! so the others rebalance at once instead of after the lease expires.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -33,7 +33,8 @@ const MAX_WAIT_MS: i32 = 1_000;
 const RETRY_PAUSE: Duration = Duration::from_secs(1);
 /// Most partitions in one guarded commit (etcd's default `--max-txn-ops`).
 const MAX_COMMIT: usize = 128;
-/// Most time the best-effort leave before a rejoin may take (etcd may be down).
+/// Most time a leave (before a rejoin, or on shutdown) may take: etcd may hang,
+/// and `docker stop` must still exit cleanly.
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// An error that stops the app.
@@ -282,9 +283,10 @@ fn is_lost(member: &GroupMember) -> bool {
     member.membership().is_none_or(|m| m.is_lost())
 }
 
-/// Leaves the group: revokes the lease, so the owner keys go at once.
+/// Leaves the group: revokes the lease, so the owner keys go at once. Never
+/// blocks longer than [`LEAVE_TIMEOUT`].
 async fn leave(member: GroupMember) {
-    if let Err(e) = member.close().await {
+    if let Err(e) = within(LEAVE_TIMEOUT, member.close()).await {
         warn(&format!(
             "leaving the group failed (the lease expires anyway): {e}"
         ));
