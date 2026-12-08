@@ -611,9 +611,11 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "etcd-client",
+ "futures-util",
  "mk-client",
  "mk-protocol",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

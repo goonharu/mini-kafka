@@ -3,4 +3,5 @@
 //! PLAN §1 demo steps 3–4.
 
 pub mod config;
+pub mod reader;
 pub mod tally;
