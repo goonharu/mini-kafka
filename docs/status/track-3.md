@@ -37,9 +37,11 @@ M1 protocol codec and producer, M2 `mk` CLI: on main. M3 Docker Compose: in revi
   waits for all 3 brokers then makes `chat` with 6 partitions (D11), and `mk` for
   `docker compose run`. One image (`deploy/Dockerfile`, Rust 1.96.0 + protoc) with
   `mk-broker` and `mk`. See `deploy/README.md`.
-  Tested 2026-12-08 with #14 merged in: all 3 brokers register, `chat` is placed
-  round-robin over them and `mk topics` shows it. Produce waits for the broker's
-  Produce handler.
+  Tested 2026-12-08 with the broker's #19 and `mk consume` (#20) merged in, from a cold
+  build: all 3 brokers register, `chat` is placed round-robin over them, `mk produce`
+  stores each key on one partition in order, and a running `mk consume` prints new
+  messages as they arrive (long-poll). Review fixes: only `broker-1` builds the image,
+  `pull_policy: never`, no etcd host port, brokers `restart: on-failure:5`.
 
 ## Ready for other tracks to use
 - `mk-protocol` (all request/response bodies, `assign_offsets` for storage,

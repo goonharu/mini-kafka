@@ -15,6 +15,7 @@ name: mini-kafka
 # a cold `up --build` builds it once instead of three times in parallel.
 x-broker: &broker
   image: mini-kafka:dev
+  pull_policy: never # local image only: never look for it on Docker Hub
   depends_on: [etcd]
   # A broker restarted on old data fails until log reopen (PLAN §5); give up
   # after 5 tries instead of looping.
@@ -65,6 +66,7 @@ services:
   # CreateTopic spreads its partitions over all of them (D11), then exits.
   create-topics:
     image: mini-kafka:dev
+    pull_policy: never
     depends_on: [broker-1, broker-2, broker-3]
     restart: on-failure
     environment:
@@ -79,6 +81,7 @@ services:
   # The CLI, for `docker compose run --rm mk <command>`. Not started by `up`.
   mk:
     image: mini-kafka:dev
+    pull_policy: never
     profiles: [tools]
     environment:
       MK_BOOTSTRAP: broker-1:9092,broker-2:9092,broker-3:9092
