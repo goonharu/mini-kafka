@@ -3,11 +3,10 @@
 //!
 //! The binary (`src/main.rs`) only parses arguments and wires stdio; all
 //! logic is here so it can be tested against a fake broker.
-//!
-//! `mk consume` is not here yet: it waits for Track 2's consumer.
 
 pub mod admin;
 pub mod args;
+pub mod consume;
 pub mod error;
 pub mod produce;
 mod rpc;
@@ -87,6 +86,11 @@ pub async fn run(
             let offsets = admin.offsets(&args.topic, args.partition).await?;
             write!(out, "{}", admin::offsets_report(&args.topic, &offsets))?;
             Ok(true)
+        }
+        Command::Consume(args) => {
+            let admin = admin::Admin::new(cli.bootstrap, cli.client_id.clone(), timeout);
+            let summary = consume::run(&admin, &cli.client_id, timeout, &args, out, err).await?;
+            Ok(summary.failed_partitions == 0)
         }
     }
 }

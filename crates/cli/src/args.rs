@@ -50,6 +50,8 @@ pub enum Command {
     Topics(TopicsArgs),
     /// Show the earliest and latest offset of each partition of a topic.
     Offsets(OffsetsArgs),
+    /// Print a topic's messages as they arrive, one per line (no group).
+    Consume(ConsumeArgs),
 }
 
 /// Arguments of `mk create`.
@@ -107,6 +109,39 @@ pub struct OffsetsArgs {
     /// Only this partition.
     #[arg(long, short)]
     pub partition: Option<i32>,
+}
+
+/// Arguments of `mk consume`.
+#[derive(Debug, Clone, Args)]
+pub struct ConsumeArgs {
+    /// Topic to read.
+    pub topic: String,
+
+    /// Only this partition; all partitions if not given.
+    #[arg(long, short)]
+    pub partition: Option<i32>,
+
+    /// Start at the earliest stored offset instead of only new messages.
+    #[arg(long)]
+    pub from_beginning: bool,
+
+    /// Stop after this many messages.
+    #[arg(long, short = 'n', value_name = "N")]
+    pub max_messages: Option<u64>,
+
+    /// How long the broker may hold a Fetch open when there is nothing new
+    /// (long-poll), in milliseconds.
+    #[arg(long, default_value_t = 1_000)]
+    pub max_wait_ms: u32,
+
+    /// Print each message as KEY<SEP>VALUE (the input format of `mk produce
+    /// --key-separator`).
+    #[arg(long, value_name = "SEP", conflicts_with = "verbose")]
+    pub key_separator: Option<String>,
+
+    /// Print the partition, offset and key of every message.
+    #[arg(long, short)]
+    pub verbose: bool,
 }
 
 #[cfg(test)]
@@ -185,6 +220,40 @@ mod tests {
         };
         assert_eq!(args.partitions, 3);
         assert!(args.if_not_exists);
+    }
+
+    #[test]
+    fn consume_defaults_and_flags() {
+        assert!(parse(&["consume"]).is_err());
+        let Command::Consume(args) = parse(&["consume", "chat"]).unwrap().command else {
+            panic!("expected consume");
+        };
+        assert_eq!(args.topic, "chat");
+        assert_eq!(args.partition, None);
+        assert!(!args.from_beginning);
+        assert_eq!(args.max_messages, None);
+        assert_eq!(args.max_wait_ms, 1_000);
+
+        let cli = parse(&[
+            "consume",
+            "chat",
+            "-p",
+            "2",
+            "--from-beginning",
+            "-n",
+            "5",
+            "--key-separator",
+            ":",
+        ])
+        .unwrap();
+        let Command::Consume(args) = cli.command else {
+            panic!("expected consume");
+        };
+        assert_eq!(args.partition, Some(2));
+        assert!(args.from_beginning);
+        assert_eq!(args.max_messages, Some(5));
+        assert_eq!(args.key_separator.as_deref(), Some(":"));
+        assert!(parse(&["consume", "chat", "-v", "--key-separator", ":"]).is_err());
     }
 
     #[test]
