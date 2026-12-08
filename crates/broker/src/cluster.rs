@@ -176,6 +176,26 @@ impl Cluster {
         format!("{}{partition}", self.partitions_prefix(topic))
     }
 
+    /// The broker `topic`/`partition` is placed on (D11), or `None` if that
+    /// partition does not exist. A malformed value counts as missing (and is
+    /// logged), like Metadata skips malformed keys.
+    pub async fn placement(
+        &self,
+        topic: &str,
+        partition: i32,
+    ) -> Result<Option<i32>, etcd_client::Error> {
+        let key = self.partition_key(topic, partition);
+        let resp = self.client.clone().get(key.as_str(), None).await?;
+        let Some(kv) = resp.kvs().first() else {
+            return Ok(None);
+        };
+        let broker = kv.value_str().ok().and_then(|v| parse_id(v.trim()));
+        if broker.is_none() {
+            tracing::warn!(%key, "malformed partition placement, treating as missing");
+        }
+        Ok(broker)
+    }
+
     /// Reads live brokers and topic placements at one revision and builds a
     /// Metadata answer. `topics` empty means all topics; requested topics
     /// that do not exist are left out (D1).

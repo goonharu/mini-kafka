@@ -9,6 +9,7 @@ pub mod cluster;
 pub mod config;
 pub mod dispatch;
 pub mod error;
+pub mod partitions;
 pub mod registry;
 pub mod server;
 

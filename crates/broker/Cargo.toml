@@ -10,6 +10,8 @@ etcd-client = "0.21.1"
 futures = "0.3.34"
 # Wire protocol codec: framing, request/response bodies, error codes (D1).
 mk-protocol = { path = "../protocol" }
+# Partition logs: append with fsync (D8), read, notifier (Track 1's own crate).
+mk-storage = { path = "../storage" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["codec"] }

@@ -47,8 +47,8 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     during CreateTopic answers -1. Checked with `mk` from #7 against 3 local brokers:
     `mk create chat --partitions 6` (6 partitions round-robin, 36 on repeat), `mk topics`
     (leader `none` once a broker stops).
-  - [ ] **Produce, Fetch, ListOffsets answer error -1 (UNKNOWN)** for now (TODO in
-    `dispatch.rs`), until storage is wired in on `feat/broker-storage`.
+  - [ ] **Fetch, ListOffsets answer error -1 (UNKNOWN)** for now (TODO in
+    `dispatch.rs`), until they are wired to storage on `feat/broker-storage`.
 - Storage on `feat/broker-storage`:
   - [x] real offsets (D4): `Log::append` calls `mk_protocol::assign_offsets` directly
     and indexes from the byte ranges it returns (one parse per set). The
@@ -65,6 +65,18 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     the append is rolled back, an error is logged with topic and partition, and every
     later append returns `Io` (broker: -1) until the broker restarts; reads keep working.
     Owner decision 2026-12-08.
+- Broker on `feat/broker-storage`:
+  - [x] ownership (D11), `partitions.rs`: an open log means "ours" (placement never
+    changes), no etcd call; otherwise a D9-invalid name or negative partition is 3 at
+    once, else the partition's etcd key decides: missing 3, another broker 6, etcd down
+    -1, ours → `get_or_create` on the blocking pool. Race-safe: concurrent first
+    requests get one `Log`, created once (tested, also through etcd).
+  - [x] **Produce**: append (stamp, write, fsync, publish) on the blocking pool, awaited
+    before answering, so the answer follows the fsync and each connection's answers stay
+    in request order. Corrupt set 2 with nothing appended, message over 1 MiB 10,
+    storage failure -1, empty set 0 with `base_offset` = high watermark. The broker
+    opens `LogManager` on `data_dir` at startup (refuses old partition logs until log
+    reopen).
 - M3 follow-ups (noted, not fixed yet):
   - `find_message` does one 12-byte `pread` per message while scanning: read the whole
     scan window (index entry → target, ~`index_interval_bytes`) in one `pread`.
@@ -89,8 +101,9 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
   Until log reopen (PLAN §5 stretch 2), a restarted broker needs a fresh data dir.
 - **Build note:** `etcd-client` needs `protoc` at build time. macOS: `brew install
   protobuf`; Docker build stage (Debian): `apt-get install -y protobuf-compiler`.
-- **Broker answers Metadata and CreateTopic** (on #14, not merged yet). Produce, Fetch
-  and ListOffsets answer -1 until storage is wired in.
+- **Broker answers Metadata and CreateTopic** (on #14, not merged yet), and **Produce**
+  (on `feat/broker-storage`, not pushed yet): errors 2, 3, 6, 10 and -1 as above; a
+  producer refreshes metadata on 3 and 6. Fetch and ListOffsets answer -1 until wired in.
 - **Shutdown:** the broker revokes its lease on SIGTERM (`docker stop`) or Ctrl-C, so its
   key goes at once; a killed broker's key goes within 10 s.
 

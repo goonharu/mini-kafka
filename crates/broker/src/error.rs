@@ -22,6 +22,10 @@ pub enum BrokerError {
     /// A file-system error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// Opening the partition logs in `data_dir` failed, e.g. it already
+    /// holds partition logs (reopening them is not built yet).
+    #[error("storage: {0}")]
+    Storage(#[from] mk_storage::StorageError),
 }
 
 /// Result with [`BrokerError`].

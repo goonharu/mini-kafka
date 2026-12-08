@@ -9,9 +9,11 @@ use clap::Parser;
 use etcd_client::{Client, ConnectOptions};
 use mk_broker::cluster::Cluster;
 use mk_broker::dispatch::Dispatcher;
+use mk_broker::partitions::Partitions;
 use mk_broker::registry::{self, RegistryConfig};
 use mk_broker::server;
 use mk_broker::{Args, Config, Result, broker_id};
+use mk_storage::{LogConfig, LogManager};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
@@ -35,6 +37,9 @@ async fn main() -> ExitCode {
 async fn run() -> Result<()> {
     let config: Config = Args::parse().into_config()?;
     broker_id::check_or_write_broker_id(&config.data_dir, config.broker_id)?;
+    // Refuses a data dir that already holds partition logs: reopening them
+    // is not built yet (PLAN §5 stretch 2), so a restart needs a fresh dir.
+    let logs = Arc::new(LogManager::open(&config.data_dir, LogConfig::default())?);
     tracing::info!(
         broker_id = config.broker_id,
         bind = %config.bind_addr,
@@ -52,7 +57,9 @@ async fn run() -> Result<()> {
         Some(ConnectOptions::new().with_connect_timeout(Duration::from_secs(5))),
     )
     .await?;
-    let dispatcher = Dispatcher::new(Cluster::new(etcd.clone()));
+    let cluster = Cluster::new(etcd.clone());
+    let partitions = Partitions::new(config.broker_id, cluster.clone(), logs);
+    let dispatcher = Dispatcher::new(cluster, partitions);
     let registration = registry::register(
         etcd,
         config.broker_id,
