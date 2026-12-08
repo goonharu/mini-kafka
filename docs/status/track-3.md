@@ -7,7 +7,7 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M0 done (D1–D14 on main). M1 protocol codec and producer: in review.
+M0 done (D1–D14 on main). M1 protocol codec and producer, M2 `mk` CLI: in review.
 
 ## Done on main
 - nothing yet (scaffold only)
@@ -33,6 +33,11 @@ M0 done (D1–D14 on main). M1 protocol codec and producer: in review.
   `ClientError`, `#[non_exhaustive]` and `Clone`, with Track 2's `Etcd`, `NotOwner`,
   `RebalanceFailed` and `InvalidName` from etcd-keys.md §8, and `ClientError::etcd(..)`).
   `ProducerError` is gone.
+- `mk` CLI (#7, branch `feat/cli-commands`): `mk create` (`--partitions`,
+  `--if-not-exists`; lowercase names, D9), `mk produce` (stdin lines, `--key`,
+  `--key-separator`, `--partition`, `-v`), `mk topics`, `mk offsets`; bootstrap from `-b`
+  or `MK_BOOTSTRAP`. Tested end to end by running the binary against a fake broker.
+  `mk consume` (assign mode, D14) waits for Track 2's consumer (PLAN Tue).
 
 ## Ready for other tracks to use
 - nothing yet. Once #3 and #4 merge (PLAN §4 steps 2–3): `mk-protocol`, including
@@ -42,6 +47,7 @@ M0 done (D1–D14 on main). M1 protocol codec and producer: in review.
 
 ## Blocked on / needs from others
 - #3 and #4: Goon's review and merge (PLAN Mon). Track 1's broker waits on #4.
+- `mk consume`: Track 2's consumer in assign mode (D14, PLAN Tue).
 
 ## Contract change requests
 - none
