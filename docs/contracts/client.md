@@ -9,7 +9,7 @@ layout the group code uses is in `docs/contracts/etcd-keys.md`.
 
 Each section gives the chosen design, the decision behind it, and the main alternative
 we passed on, with the idea behind each. Section 13 marks what is decided but not built
-yet.
+yet (future work).
 
 ---
 
@@ -25,7 +25,7 @@ One `mk-client` crate for every client.
 | `error.rs` | shared | `ClientError`, `Result<T>` |
 | `producer/` | Track 3 | `Producer`, `ProducerConfig`, `Record`, `RecordMetadata`, `Delivery` |
 | `group/` | Track 2 | `GroupMember`, `Membership`, `Assignment`, `GroupWatch`, key helpers |
-| `consumer/` | Track 2 | `Consumer` (section 13; not built yet) |
+| `consumer/` | Track 2 | `Consumer` (section 13; future work, not on main) |
 
 - **The `group` Cargo feature gates only `group/`**, and with it `etcd-client`,
   `getrandom` and `tracing`. Producer-only tools (the CLI, the chat app) build without
@@ -260,10 +260,18 @@ member.close().await?;                // leave: revoke the lease; does not commi
 
 ## 13. Consumer API (D14)
 
-**Decided, not built yet.** Track 2 builds the `Consumer` in `consumer/` on top of
-section 12. Until then, the assign-mode reader used by `mk consume` and the chat app is
-`mk_cli::consume::PartitionReader` (one partition, one connection, long-poll, with the
-same partial-tail, CRC and reset rules as below).
+**Future work: there is no `Consumer` type on main.** The semantics below are decided
+(D5, D8, D14), but the API sketch is not built, and nothing depends on it for the demo.
+What exists instead:
+
+- **Group mode:** apps use `group::GroupMember` directly (section 12) and run their own
+  fetch loop. `apps/stats` (#27) does: one reader per owned partition, commit on a
+  timer and before each rebalance.
+- **Assign mode:** `mk_cli::consume::PartitionReader`, used by `mk consume` and the
+  chat app (one partition, one connection, long-poll).
+
+Both fetch loops follow the partial-tail, CRC and reset rules below. Moving them into
+one `Consumer` in `mk-client` is the follow-up after the deadline.
 
 **Group mode:**
 
