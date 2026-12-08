@@ -1,5 +1,5 @@
 # Track 2: Coordination & Groups
-Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-08
+Owner: Hardik Vijay · Reviewer: Arthur Pasomthong · Updated: 2026-12-09
 
 Paths: `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver`
 
