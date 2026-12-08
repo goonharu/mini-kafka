@@ -27,10 +27,14 @@ type Log = Arc<Mutex<HashMap<i32, Vec<Message>>>>;
 /// Topics made with CreateTopic, and their partition counts.
 type Created = Arc<Mutex<HashMap<String, i32>>>;
 
+/// Partitions whose ListOffsets answers with an error code instead.
+type Faults = Arc<Mutex<HashMap<i32, ErrorCode>>>;
+
 struct FakeBroker {
     addr: String,
     log: Log,
     created: Created,
+    faults: Faults,
 }
 
 impl FakeBroker {
@@ -39,7 +43,9 @@ impl FakeBroker {
         let addr = listener.local_addr().unwrap();
         let log = Log::default();
         let created = Created::default();
-        let (shared_log, shared_created) = (Arc::clone(&log), Arc::clone(&created));
+        let faults = Faults::default();
+        let (shared_log, shared_created, shared_faults) =
+            (Arc::clone(&log), Arc::clone(&created), Arc::clone(&faults));
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 tokio::spawn(serve(
@@ -48,6 +54,7 @@ impl FakeBroker {
                     partitions,
                     Arc::clone(&shared_log),
                     Arc::clone(&shared_created),
+                    Arc::clone(&shared_faults),
                 ));
             }
         });
@@ -55,11 +62,17 @@ impl FakeBroker {
             addr: addr.to_string(),
             log,
             created,
+            faults,
         }
     }
 
     fn created(&self) -> HashMap<String, i32> {
         self.created.lock().unwrap().clone()
+    }
+
+    /// From now on, ListOffsets for `partition` answers `code`.
+    fn fail_list_offsets(&self, partition: i32, code: ErrorCode) {
+        self.faults.lock().unwrap().insert(partition, code);
     }
 
     fn values(&self, partition: i32) -> Vec<String> {
@@ -83,11 +96,18 @@ impl FakeBroker {
     }
 }
 
-async fn serve(stream: TcpStream, port: u16, partitions: i32, log: Log, created: Created) {
+async fn serve(
+    stream: TcpStream,
+    port: u16,
+    partitions: i32,
+    log: Log,
+    created: Created,
+    faults: Faults,
+) {
     let mut framed = Framed::new(stream, frame_codec());
     while let Some(Ok(frame)) = framed.next().await {
         let (header, request) = Request::decode(frame).unwrap();
-        let response = handle(request, port, partitions, &log, &created);
+        let response = handle(request, port, partitions, &log, &created, &faults);
         let mut out = BytesMut::new();
         response.encode(header.correlation_id, &mut out).unwrap();
         if framed.send(out.freeze()).await.is_err() {
@@ -96,7 +116,14 @@ async fn serve(stream: TcpStream, port: u16, partitions: i32, log: Log, created:
     }
 }
 
-fn handle(request: Request, port: u16, partitions: i32, log: &Log, created: &Created) -> Response {
+fn handle(
+    request: Request,
+    port: u16,
+    partitions: i32,
+    log: &Log,
+    created: &Created,
+    faults: &Faults,
+) -> Response {
     let mut log = log.lock().unwrap();
     let known = |topic: &str, p: i32| topic == TOPIC && (0..partitions).contains(&p);
     match request {
@@ -138,6 +165,9 @@ fn handle(request: Request, port: u16, partitions: i32, log: &Log, created: &Cre
         Request::ListOffsets(req) => {
             if !known(&req.topic, req.partition) {
                 return ListOffsetsResponse::failed(ErrorCode::UnknownTopicOrPartition).into();
+            }
+            if let Some(&code) = faults.lock().unwrap().get(&req.partition) {
+                return ListOffsetsResponse::failed(code).into();
             }
             let len = log.get(&req.partition).map_or(0, Vec::len);
             let offset = match req.time {
@@ -301,6 +331,48 @@ async fn offsets_show_what_was_produced() {
     let missing = mk(&["-b", &broker.addr, "offsets", TOPIC, "-p", "7"], "", None).await;
     assert!(!missing.status.success());
     assert!(text(&missing.stderr).contains("has no partition 7"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsets_show_a_failed_partition_in_its_row_and_exit_1() {
+    let broker = FakeBroker::start(3).await;
+    let addr = broker.addr.clone();
+    mk(&["-b", &addr, "produce", TOPIC, "-p", "0"], "a\nb\n", None).await;
+    mk(&["-b", &addr, "produce", TOPIC, "-p", "2"], "c\n", None).await;
+    broker.fail_list_offsets(1, ErrorCode::Unknown);
+
+    let out = mk(&["-b", &addr, "offsets", TOPIC], "", None).await;
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
+    assert_eq!(text(&out.stderr), "");
+    assert_eq!(
+        text(&out.stdout),
+        "TOPIC  PARTITION  EARLIEST  LATEST  MESSAGES\n\
+         chat   0          0         2       2\n\
+         chat   1          broker error -1 (Unknown)\n\
+         chat   2          0         1       1\n"
+    );
+
+    // Asked alone, the failed partition still gets its row.
+    let one = mk(&["-b", &addr, "offsets", TOPIC, "-p", "1"], "", None).await;
+    assert_eq!(one.status.code(), Some(1));
+    assert_eq!(
+        text(&one.stdout),
+        "TOPIC  PARTITION  EARLIEST  LATEST  MESSAGES\n\
+         chat   1          broker error -1 (Unknown)\n"
+    );
+
+    // A healthy partition alone still succeeds.
+    let healthy = mk(&["-b", &addr, "offsets", TOPIC, "-p", "2"], "", None).await;
+    assert!(healthy.status.success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsets_of_a_missing_topic_fail_the_whole_command() {
+    let broker = FakeBroker::start(1).await;
+    let out = mk(&["-b", &broker.addr, "offsets", "nope"], "", None).await;
+    assert!(!out.status.success());
+    assert_eq!(text(&out.stdout), "");
+    assert_eq!(text(&out.stderr), "mk: topic \"nope\" does not exist\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]

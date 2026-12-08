@@ -39,6 +39,8 @@ M1 protocol codec and producer, M2 `mk` CLI, M3 Docker Compose: on main.
   See `deploy/README.md`.
 
 ## In progress
+- `mk offsets` per-partition errors (branch `fix/cli-offsets-row-errors`, after the freeze):
+  a failed partition shows its error in its row, the rest still print, exit code 1.
 - `mk consume` (#20, branch `feat/cli-consume`, assign mode, D14): its own fetch loop in
   `crates/cli`, one connection per partition (D5), ListOffsets for the start (latest,
   or earliest with `--from-beginning`), long-poll Fetch, partial tail dropped and CRCs
