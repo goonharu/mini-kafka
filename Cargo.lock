@@ -640,6 +640,7 @@ dependencies = [
  "clap",
  "etcd-client",
  "futures",
+ "mk-protocol",
  "tempfile",
  "thiserror",
  "tokio",

@@ -6,35 +6,22 @@
 //! pipelines simply waits. A long-poll Fetch holds only its own connection
 //! (D5: fetches use their own connection).
 //!
-//! Framing: `u32` big-endian length counting the payload only, payload at
-//! most 16 MiB. A bigger frame is a protocol error: the connection closes.
+//! Framing is [`mk_protocol::frame_codec`]: `u32` big-endian length counting
+//! the payload only, payload at most 16 MiB. A bigger frame is a protocol
+//! error: the connection closes.
 
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures::{SinkExt, StreamExt};
+use mk_protocol::frame_codec;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
-
-/// Largest frame payload: 16 MiB (D1). Same value as
-/// `mk_protocol::MAX_FRAME_LEN` on #4; switch to that once it merges.
-pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
-
-/// The D1 frame codec. Same settings as `mk_protocol::frame_codec()` on #4;
-/// switch to that once it merges.
-pub fn frame_codec() -> LengthDelimitedCodec {
-    LengthDelimitedCodec::builder()
-        .big_endian()
-        .length_field_length(4)
-        .length_adjustment(0)
-        .max_frame_length(MAX_FRAME_LEN)
-        .new_codec()
-}
+use tokio_util::codec::Framed;
 
 /// What to do after one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,23 +36,9 @@ pub enum Action {
 /// Turns one request payload into an [`Action`]. Shared by all connections.
 pub trait Handler: Send + Sync + 'static {
     /// Handles one request frame payload (header and body, no length prefix).
-    fn handle(&self, request: Bytes, peer: SocketAddr) -> impl Future<Output = Action> + Send;
-}
-
-/// Placeholder dispatch until the protocol codec (#4) is on `main`: closes
-/// every connection after its first request.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct StubHandler;
-
-impl Handler for StubHandler {
-    async fn handle(&self, request: Bytes, peer: SocketAddr) -> Action {
-        tracing::warn!(
-            %peer,
-            bytes = request.len(),
-            "request dispatch not implemented yet (waits for the protocol codec, #4); closing"
-        );
-        Action::Close
-    }
+    /// The payload is mutable so a Produce message set can be stamped in
+    /// place (D4).
+    fn handle(&self, request: BytesMut, peer: SocketAddr) -> impl Future<Output = Action> + Send;
 }
 
 /// Accepts connections on `listener` until `shutdown` turns `true`, serving
@@ -121,7 +94,7 @@ async fn connection<H: Handler>(
             _ = shutdown.changed() => break,
         };
         let request = match request {
-            Some(Ok(frame)) => frame.freeze(),
+            Some(Ok(frame)) => frame,
             None => break,
             Some(Err(e)) => {
                 // Oversized frame or I/O error: protocol error, close (D1).
@@ -152,13 +125,13 @@ mod tests {
     struct Echo;
 
     impl Handler for Echo {
-        async fn handle(&self, request: Bytes, _peer: SocketAddr) -> Action {
+        async fn handle(&self, request: BytesMut, _peer: SocketAddr) -> Action {
             if request.as_ref() == b"close" {
                 return Action::Close;
             }
             let delay = request.first().copied().unwrap_or(0);
             tokio::time::sleep(Duration::from_millis(u64::from(delay))).await;
-            Action::Reply(request)
+            Action::Reply(request.freeze())
         }
     }
 
@@ -193,17 +166,6 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await,
             Ok(Ok(0)) | Ok(Err(_))
         )
-    }
-
-    #[test]
-    fn codec_matches_d1() {
-        use tokio_util::codec::Encoder;
-        let mut out = bytes::BytesMut::new();
-        frame_codec()
-            .encode(Bytes::from_static(b"abc"), &mut out)
-            .unwrap();
-        assert_eq!(&out[..], &[0, 0, 0, 3, b'a', b'b', b'c']);
-        assert_eq!(MAX_FRAME_LEN, 16_777_216);
     }
 
     #[tokio::test]
@@ -251,7 +213,7 @@ mod tests {
     async fn oversized_frame_closes_the_connection() {
         let (addr, _stop, _task) = start(Echo).await;
         let mut s = TcpStream::connect(addr).await.unwrap();
-        s.write_all(&((MAX_FRAME_LEN as u32) + 1).to_be_bytes())
+        s.write_all(&((mk_protocol::MAX_FRAME_LEN as u32) + 1).to_be_bytes())
             .await
             .unwrap();
         assert!(closed(&mut s).await);
@@ -266,14 +228,6 @@ mod tests {
         let (addr, _stop, _task) = start(Echo).await;
         let mut s = TcpStream::connect(addr).await.unwrap();
         s.write_all(&frame(b"close")).await.unwrap();
-        assert!(closed(&mut s).await);
-    }
-
-    #[tokio::test]
-    async fn stub_handler_closes_every_connection() {
-        let (addr, _stop, _task) = start(StubHandler).await;
-        let mut s = TcpStream::connect(addr).await.unwrap();
-        s.write_all(&frame(b"\x00\x03\x00\x00")).await.unwrap();
         assert!(closed(&mut s).await);
     }
 

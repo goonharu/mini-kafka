@@ -16,40 +16,10 @@ use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 
 use etcd_client::{Client, Compare, CompareOp, GetOptions, Txn, TxnOp, TxnOpResponse};
+use mk_protocol::{CreateTopicRequest, ErrorCode};
 
 /// Root of every Mini Kafka key (etcd-keys.md §2).
 pub const ROOT: &str = "/mk/";
-
-/// Most partitions a topic may have (D11; etcd's default `--max-txn-ops`).
-pub const MAX_PARTITIONS: i32 = 128;
-
-/// Longest topic name (D9).
-pub const MAX_TOPIC_NAME_LEN: usize = 200;
-
-/// Protocol error codes this module produces (D1: Kafka's numbers).
-pub mod error_code {
-    /// Unknown server error, e.g. etcd unreachable.
-    pub const UNKNOWN: i16 = -1;
-    /// INVALID_TOPIC_EXCEPTION: bad topic name.
-    pub const INVALID_TOPIC: i16 = 17;
-    /// TOPIC_ALREADY_EXISTS.
-    pub const TOPIC_ALREADY_EXISTS: i16 = 36;
-    /// INVALID_PARTITIONS: partition count outside 1 to 128.
-    pub const INVALID_PARTITIONS: i16 = 37;
-}
-
-/// D9 topic-name check: 1 to 200 characters from lowercase `[a-z0-9._-]`,
-/// not `.` or `..`. Same rule as `mk_storage::validate_topic_name` on #10;
-/// switch to that once it merges.
-pub fn is_valid_topic_name(topic: &str) -> bool {
-    !topic.is_empty()
-        && topic.len() <= MAX_TOPIC_NAME_LEN
-        && topic != "."
-        && topic != ".."
-        && topic.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-        })
-}
 
 /// Why CreateTopic failed. [`CreateTopicError::error_code`] gives the wire code.
 #[derive(Debug, thiserror::Error)]
@@ -58,7 +28,7 @@ pub enum CreateTopicError {
     #[error("invalid topic name {0:?}")]
     InvalidTopic(String),
     /// The partition count is outside 1 to 128 (error 37).
-    #[error("invalid partition count {0}: must be 1 to {MAX_PARTITIONS}")]
+    #[error("invalid partition count {0}: must be 1 to {max}", max = CreateTopicRequest::MAX_PARTITIONS)]
     InvalidPartitions(i32),
     /// The topic exists already (error 36).
     #[error("topic {0:?} already exists")]
@@ -73,12 +43,12 @@ pub enum CreateTopicError {
 
 impl CreateTopicError {
     /// The CreateTopic response error code (protocol §11).
-    pub fn error_code(&self) -> i16 {
+    pub fn error_code(&self) -> ErrorCode {
         match self {
-            CreateTopicError::InvalidTopic(_) => error_code::INVALID_TOPIC,
-            CreateTopicError::InvalidPartitions(_) => error_code::INVALID_PARTITIONS,
-            CreateTopicError::AlreadyExists(_) => error_code::TOPIC_ALREADY_EXISTS,
-            CreateTopicError::NoLiveBrokers | CreateTopicError::Etcd(_) => error_code::UNKNOWN,
+            CreateTopicError::InvalidTopic(_) => ErrorCode::InvalidTopicException,
+            CreateTopicError::InvalidPartitions(_) => ErrorCode::InvalidPartitions,
+            CreateTopicError::AlreadyExists(_) => ErrorCode::TopicAlreadyExists,
+            CreateTopicError::NoLiveBrokers | CreateTopicError::Etcd(_) => ErrorCode::Unknown,
         }
     }
 }
@@ -286,7 +256,8 @@ impl Cluster {
     }
 
     /// Creates `topic` with `partitions` partitions (D11): checks the name
-    /// (D9) and count (1 to 128) before touching etcd, places partitions
+    /// (D9) and count (1 to 128) with [`CreateTopicRequest::validate`] before
+    /// touching etcd, places partitions
     /// round-robin over the live brokers from a random start, and writes all
     /// keys in one transaction that fails if partition 0 exists.
     ///
@@ -308,11 +279,16 @@ impl Cluster {
         partitions: i32,
         pick_start: impl FnOnce(usize) -> usize,
     ) -> Result<Vec<i32>, CreateTopicError> {
-        if !is_valid_topic_name(topic) {
-            return Err(CreateTopicError::InvalidTopic(topic.to_owned()));
-        }
-        if !(1..=MAX_PARTITIONS).contains(&partitions) {
-            return Err(CreateTopicError::InvalidPartitions(partitions));
+        let request = CreateTopicRequest {
+            topic: topic.to_owned(),
+            partitions,
+        };
+        match request.validate() {
+            Ok(()) => {}
+            Err(ErrorCode::InvalidTopicException) => {
+                return Err(CreateTopicError::InvalidTopic(request.topic));
+            }
+            Err(_) => return Err(CreateTopicError::InvalidPartitions(partitions)),
         }
         let mut client = self.client.clone();
         let brokers = client
@@ -366,35 +342,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn topic_names_follow_d9() {
-        let longest = "a".repeat(MAX_TOPIC_NAME_LEN);
-        for ok in [
-            "chat",
-            "chat.v2",
-            "a_b-c",
-            "-",
-            "...",
-            "0",
-            longest.as_str(),
-        ] {
-            assert!(is_valid_topic_name(ok), "{ok}");
-        }
-        let long = "a".repeat(MAX_TOPIC_NAME_LEN + 1);
-        for bad in [
-            "",
-            ".",
-            "..",
-            "Chat",
-            "a/b",
-            "a b",
-            "caf\u{e9}",
-            long.as_str(),
-        ] {
-            assert!(!is_valid_topic_name(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn placement_is_round_robin_from_start() {
         assert_eq!(place(&[1, 2, 3], 6, 0), [1, 2, 3, 1, 2, 3]);
         assert_eq!(place(&[1, 2, 3], 4, 2), [3, 1, 2, 3]);
@@ -435,9 +382,10 @@ mod tests {
 
     #[test]
     fn error_codes_match_protocol() {
-        assert_eq!(CreateTopicError::InvalidTopic("X".into()).error_code(), 17);
-        assert_eq!(CreateTopicError::InvalidPartitions(0).error_code(), 37);
-        assert_eq!(CreateTopicError::AlreadyExists("x".into()).error_code(), 36);
-        assert_eq!(CreateTopicError::NoLiveBrokers.error_code(), -1);
+        let code = |e: CreateTopicError| e.error_code().code();
+        assert_eq!(code(CreateTopicError::InvalidTopic("X".into())), 17);
+        assert_eq!(code(CreateTopicError::InvalidPartitions(0)), 37);
+        assert_eq!(code(CreateTopicError::AlreadyExists("x".into())), 36);
+        assert_eq!(code(CreateTopicError::NoLiveBrokers), -1);
     }
 }

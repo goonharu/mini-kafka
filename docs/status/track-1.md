@@ -1,5 +1,5 @@
 # Track 1: Broker & Storage
-Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-07
+Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-08
 
 Paths: `crates/storage`, `crates/broker`
 
@@ -22,14 +22,21 @@ M2 (broker): started on branch `feat/broker-server`
   - [x] etcd registration (D12): `/mk/brokers/<id>` on a 10 s lease, create-only, keep-alive
     every TTL/3, keeps serving and recovers in the background, lease revoked on
     SIGTERM/Ctrl-C. etcd tests are `#[ignore]` (need `ETCD_ENDPOINTS`).
-  - [x] TCP accept loop with D1 framing (u32 BE length, 16 MiB max), one task per
-    connection, answers in request order; dispatch is a stub that closes the connection
-    until #4 merges. Draft PR #14.
+  - [x] TCP accept loop on `mk_protocol::frame_codec()` (D1), one task per connection,
+    answers in request order. Draft PR #14.
   - [x] etcd side of Metadata and CreateTopic (D11): live brokers and placements read at
     one revision (leader = placed broker if alive, else -1; missing topics left out);
     CreateTopic checks D9 name (17) and 1-128 partitions (37) before etcd, places
     round-robin over live brokers from a random start, one create-only transaction (36
-    if the topic exists). Not wired to the wire protocol until #4 merges.
+    if the topic exists). Validation is `CreateTopicRequest::validate` from `mk-protocol`.
+  - [x] request dispatch on `mk-protocol`: **Metadata** and **CreateTopic** served from
+    etcd; unknown api_key/version or an undecodable request closes the connection (D1);
+    an etcd failure during Metadata closes the connection (no error field to report it),
+    during CreateTopic answers -1. Checked with `mk` from #7 against 3 local brokers:
+    `mk create chat --partitions 6` (6 partitions round-robin, 36 on repeat), `mk topics`
+    (leader `none` once a broker stops).
+  - [ ] **Produce, Fetch, ListOffsets answer error -1 (UNKNOWN)** for now (TODO in
+    `dispatch.rs`), until storage (#9/#10/#11) is on `main`.
 
 ## Ready for other tracks to use
 - **Broker settings** (on `feat/broker-server`, not merged yet; names are final). Each
@@ -48,13 +55,13 @@ M2 (broker): started on branch `feat/broker-server`
   Until log reopen (PLAN §5 stretch 2), a restarted broker needs a fresh data dir.
 - **Build note:** `etcd-client` needs `protoc` at build time. macOS: `brew install
   protobuf`; Docker build stage (Debian): `apt-get install -y protobuf-compiler`.
+- **Broker answers Metadata and CreateTopic** (on #14, not merged yet). Produce, Fetch
+  and ListOffsets answer -1 until storage is wired in.
 - **Shutdown:** the broker revokes its lease on SIGTERM (`docker stop`) or Ctrl-C, so its
   key goes at once; a killed broker's key goes within 10 s.
 
 ## Blocked on / needs from others
-- `mk-protocol` codec (#4, Track 3) for broker dispatch; stubbed until it merges.
-- `mk-storage` (#9/#10/#11) for Produce/Fetch; the broker has its own copy of the D9
-  name check until #10 merges.
+- `mk-storage` (#9/#10/#11, Hardik merging) for Produce, Fetch and ListOffsets.
 
 ## Contract change requests
 - none on this branch (storage.md requests are on #10)

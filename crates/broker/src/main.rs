@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use clap::Parser;
 use etcd_client::{Client, ConnectOptions};
+use mk_broker::cluster::Cluster;
+use mk_broker::dispatch::Dispatcher;
 use mk_broker::registry::{self, RegistryConfig};
-use mk_broker::server::{self, StubHandler};
+use mk_broker::server;
 use mk_broker::{Args, Config, Result, broker_id};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -50,6 +52,7 @@ async fn run() -> Result<()> {
         Some(ConnectOptions::new().with_connect_timeout(Duration::from_secs(5))),
     )
     .await?;
+    let dispatcher = Dispatcher::new(Cluster::new(etcd.clone()));
     let registration = registry::register(
         etcd,
         config.broker_id,
@@ -59,7 +62,7 @@ async fn run() -> Result<()> {
     .await?;
 
     let (stop, stop_rx) = watch::channel(false);
-    let server = tokio::spawn(server::serve(listener, Arc::new(StubHandler), stop_rx));
+    let server = tokio::spawn(server::serve(listener, Arc::new(dispatcher), stop_rx));
 
     shutdown_signal().await;
     tracing::info!("shutting down");

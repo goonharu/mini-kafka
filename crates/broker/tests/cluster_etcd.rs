@@ -100,19 +100,19 @@ async fn create_topic_errors() {
 
     // Checks run before etcd: these fail even without brokers, and write nothing.
     let err = cluster.create_topic("Chat", 1).await.unwrap_err();
-    assert_eq!(err.error_code(), 17, "{err}");
+    assert_eq!(err.error_code().code(), 17, "{err}");
     for bad in [0, -1, 129] {
         let err = cluster.create_topic("chat", bad).await.unwrap_err();
-        assert_eq!(err.error_code(), 37, "{err}");
+        assert_eq!(err.error_code().code(), 37, "{err}");
     }
     let err = cluster.create_topic("chat", 1).await.unwrap_err();
     assert!(matches!(err, CreateTopicError::NoLiveBrokers), "{err}");
-    assert_eq!(err.error_code(), -1);
+    assert_eq!(err.error_code().code(), -1);
 
     add_broker(&mut client, &root, 1, "b1:9092").await;
     cluster.create_topic("chat", 128).await.unwrap();
     let err = cluster.create_topic("chat", 3).await.unwrap_err();
-    assert_eq!(err.error_code(), 36, "{err}");
+    assert_eq!(err.error_code().code(), 36, "{err}");
     // The failed create changed nothing.
     let view = cluster.metadata(&["chat".into()]).await.unwrap();
     assert_eq!(view.topics[0].partitions.len(), 128);
@@ -138,7 +138,7 @@ async fn concurrent_creates_of_one_topic_have_one_winner() {
     for t in tasks {
         match t.await.unwrap() {
             Ok(_) => ok += 1,
-            Err(e) => assert_eq!(e.error_code(), 36, "{e}"),
+            Err(e) => assert_eq!(e.error_code().code(), 36, "{e}"),
         }
     }
     assert_eq!(ok, 1);

@@ -7,6 +7,7 @@
 pub mod broker_id;
 pub mod cluster;
 pub mod config;
+pub mod dispatch;
 pub mod error;
 pub mod registry;
 pub mod server;
