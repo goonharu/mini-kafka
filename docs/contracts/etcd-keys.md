@@ -1,12 +1,13 @@
-# Contract: etcd Key Layout + Consumer API (proposal)
+# Contract: etcd Key Layout + Consumer API
 
-Status: **draft for M0**, not decided · Owner: Track 2 (Hardik) · Decided by: whole group (T1).
-Once agreed, each choice below becomes a D# in `docs/DECISIONS.md` and is implemented in
-`crates/client` (consumer + group modules) and the broker's registration code.
+Status: **decided (2026-12-09)** · Owner: Track 2 (Hardik) · Decided by: whole group (T1).
+Implements `docs/DECISIONS.md` D7 (§9), D9 (§2), D10 (§1, §2), D11 (§4), D12 (§3),
+D13 (§5–§7) and D14 (§8). Where this file and DECISIONS.md differ, DECISIONS.md wins.
+Built in `crates/client/src/group/` (#15–#17); the broker side of §3 and §4 is Track 1's.
 Builds on `docs/contracts/protocol.md`, `docs/contracts/storage.md` and
 `docs/contracts/client.md`.
 
-Every section gives the **proposed** choice and one **alternative**, with the idea behind it.
+Every section gives the **chosen** option and the **rejected** one, with the idea behind it.
 
 ---
 
@@ -22,7 +23,7 @@ etcd holds the cluster's shared state (P2). Message data never goes through etcd
 | which consumer owns each partition, per group (§6) | wire-protocol group APIs (none; see §8) |
 | committed offsets per group and partition (§7) | |
 
-**Proposed answer to protocol.md open question 3:** consumers use etcd **directly, but
+**Chosen (D10, answers protocol.md open question 3):** consumers use etcd **directly, but
 only for group keys** (§5–§7). Partition leaders still come from the Metadata API, so
 client.md §3 stays true for metadata. The protocol therefore needs no JoinGroup or
 OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
@@ -38,24 +39,22 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 | `/mk/groups/<group>/offsets/<topic>/<p>` | next offset to read | none | the owning consumer (§7) |
 
 - **Root `/mk/`**, so one etcd can be shared with other tools without collisions.
-- **Names** (topic, group, consumer id) use `[A-Za-z0-9._-]` only. They can never contain
-  `/`, so every key splits cleanly.
-- **Answers storage Q6 (topic name charset).** Proposed: topics, groups and a consumer's
-  `client_id` use `[A-Za-z0-9._-]`, **1 to 200 characters** (never empty). Producers may
-  send any `client_id` in the request header; the rule applies only where a name goes
-  into a key or a directory. The limit comes from the storage directory name
+- **Names** never contain `/`, so every key splits cleanly.
+- **Chosen (D9, answers storage Q6):** topic names use **lowercase** `[a-z0-9._-]`;
+  group names and a consumer's `client_id` keep `[A-Za-z0-9._-]`. All are **1 to 200
+  characters** (never empty), and `.` and `..` are rejected. Lowercase topics make
+  `Chat`/`chat` impossible on case-insensitive disks (macOS). Producers may send any
+  `client_id` in the request header; the rule applies only where a name goes into a
+  key or a directory. The limit comes from the storage directory name
   `<topic>-<partition>` (storage.md §2): 200 + `-` + at most 10 digits (`i32`) =
   211 bytes, under ext4's 255-byte `NAME_MAX`. The consumer id (`client_id` + `-` +
-  16 hex digits, §5) is only used in etcd keys, never as a file name. The names
-  `.` and `..` are rejected, matching storage's `validate_topic_name` (#10) and the rule
-  in protocol §11 (#3). Topic names are checked by the broker at CreateTopic (§4);
-  `mk-client` checks every name before it builds a key and returns `InvalidName` (§8).
-  Whether names that differ only in case (`Chat`, `chat`) collide depends on the deploy
-  setup (Docker named volume: case-sensitive; macOS bind mount: usually not), to be
-  settled in Track 3's deploy decision.
-  *Alt:* any UTF-8 name, escaped in etcd keys and in directory names: more freedom for
-  users, but the escaping must be written and tested twice (etcd keys, storage dirs), and
-  `etcdctl` output gets harder to read.
+  16 hex digits, §5) uses the `client_id` charset, may be longer than 200 characters,
+  and is only used in etcd keys, never as a file name. Topic names are checked by the
+  broker at CreateTopic (§4); `mk-client` checks every name before it builds a key
+  (`validate_topic`, `validate_name`) and returns `InvalidName` (§8).
+  *Rejected:* any UTF-8 name, escaped in etcd keys and in directory names: more freedom
+  for users, but the escaping must be written and tested twice (etcd keys, storage dirs),
+  and `etcdctl` output gets harder to read.
 - **Numbers** (`broker_id`, `p`, offsets) are decimal text, not zero-padded, as in
   protocol `i32` / `i64`. etcd returns keys in byte order (`10` before `2`), so code
   **parses the number and sorts numerically**, never trusting etcd's order.
@@ -63,8 +62,8 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
   `/mk/topics/chat2/`.
 - **Values are plain UTF-8 text**, so `etcdctl get --prefix /mk/` is readable during demos
   and debugging.
-- *Alt:* JSON values: room to add fields without a new key, but every reader needs a
-  JSON parser and a schema, and a value change is still a contract change.
+- *Rejected:* JSON values: room to add fields without a new key, but every reader needs
+  a JSON parser and a schema, and a value change is still a contract change.
 
 ## 3. Broker registry
 
@@ -78,9 +77,12 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 - A broker that restarts within one TTL finds its old key still there (held by the old,
   dead lease). It retries registration until that lease expires, which takes at most
   one TTL.
-- **Track 1 requirement (broker side):** the broker keeps the lease alive every TTL/3.
-  If keep-alive fails, it stops serving Produce and Fetch and registers again with a
-  new lease.
+- **Track 1 requirement (broker side, D12):** the broker keeps the lease alive every
+  TTL/3. If keep-alive fails, it **keeps serving** Produce and Fetch, logs a warning and
+  re-registers with a new lease in the background. Partitions are pinned (§4), so no
+  other broker could take over; stopping would only turn an etcd hiccup into downtime.
+  While its key is missing, Metadata reports its partitions at `leader = -1`.
+  *Rejected:* stopping Produce and Fetch until re-registered.
 - **Track 1 requirement (broker side):** on clean shutdown the broker revokes its lease,
   as consumers do (§5). Its key goes at once, so a clean restart registers immediately
   instead of waiting up to one TTL with its partitions at `leader = -1`.
@@ -92,7 +94,7 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
   address: a broker in Compose binds `0.0.0.0:9092`, which no other machine can use, and
   on the Phase 2 laptops (P5) it must be the laptop's LAN IP (Kafka's
   `advertised.listeners`). **Track 1 requirement** (setting); deploy (Track 3) sets it.
-- *Alt:* no lease; the broker rewrites a heartbeat timestamp, and readers treat stale
+- *Rejected:* no lease; the broker rewrites a heartbeat timestamp, and readers treat stale
   timestamps as dead. Works without leases, but every reader needs synced clocks and its
   own timeout rule; the lease puts that rule in one place (etcd).
 
