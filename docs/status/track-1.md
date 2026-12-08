@@ -9,8 +9,9 @@ as the code it describes. Format: docs/AGENTS.md, section 8.
 ## Stage
 M0 (contracts, together): decided and merged (#13, D1-D14)
 M1 (storage): in review (#8 → #9 → #10/#11)
-M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
-`feat/broker-storage` (stacked on #14 and #10/#11)
+M2 (broker): Metadata and CreateTopic in review (#14); Produce, Fetch, ListOffsets in
+review (#19, stacked on #14 and #10/#11). Integration (PLAN §3) passed in Compose.
+Stretch 2 (log reopen after restart): in review, stacked on #19 (`feat/storage-reopen`)
 
 ## Done on main
 - nothing yet (scaffold only)
@@ -26,7 +27,7 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
   - [x] `LogManager`: one per broker, `data_dir/<topic>-<partition>/`, `get`,
     `get_or_create`, topic-name check in `validate_topic_name`, lowercase
     `[a-z0-9._-]`, 1-200 chars, not `.`/`..` (D9). Refuses an existing data dir until
-    crash recovery (M3).
+    log reopen (stretch 2, `feat/storage-reopen`).
   - [x] new-data notifier: `Log::subscribe()` → `tokio::sync::watch::Receiver<i64>`
     holding the high watermark, for the broker's long-poll Fetch (§10).
 - Broker on `feat/broker-server` (#14, from `main`):
@@ -47,7 +48,7 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     during CreateTopic answers -1. Checked with `mk` from #7 against 3 local brokers:
     `mk create chat --partitions 6` (6 partitions round-robin, 36 on repeat), `mk topics`
     (leader `none` once a broker stops).
-- Storage on `feat/broker-storage`:
+- Storage on `feat/broker-storage` (#19):
   - [x] real offsets (D4): `Log::append` calls `mk_protocol::assign_offsets` directly
     and indexes from the byte ranges it returns (one parse per set). The
     `OffsetStamper` seam, `StampError` and `message_bounds` are gone;
@@ -63,7 +64,7 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     the append is rolled back, an error is logged with topic and partition, and every
     later append returns `Io` (broker: -1) until the broker restarts; reads keep working.
     Owner decision 2026-12-08.
-- Broker on `feat/broker-storage`:
+- Broker on `feat/broker-storage` (#19):
   - [x] ownership (D11), `partitions.rs`: an open log means "ours" (placement never
     changes), no etcd call; otherwise a D9-invalid name or negative partition is 3 at
     once, else the partition's etcd key decides: missing 3, another broker 6, etcd down
@@ -73,8 +74,8 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     before answering, so the answer follows the fsync and each connection's answers stay
     in request order. Corrupt set 2 with nothing appended, message over 1 MiB 10,
     storage failure -1, empty set 0 with `base_offset` = high watermark. The broker
-    opens `LogManager` on `data_dir` at startup (refuses old partition logs until log
-    reopen).
+    opens `LogManager` on `data_dir` at startup (on #19 alone it refuses old partition
+    logs; `feat/storage-reopen` reopens them).
   - [x] **Fetch** (D5): negative `max_bytes` closes the connection (warn log); negative
     `max_wait_ms`/`min_bytes` count as 0. Reads from `offset` (cut at `max_bytes`, at
     least one whole message, capped at 16 MiB minus 18 so the answer fits one frame) and
@@ -88,6 +89,27 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     the end, long-poll woken by a produce (~1 s) and timing out (0.5 s).
   - Known limit: a read stops at its segment's end, so right at a roll a fetch can hold
     fewer than `min_bytes` and waits out `max_wait_ms` (rare with 64 MiB segments).
+- Log reopen after restart (PLAN §5 stretch 2) on `feat/storage-reopen`, stacked on #19.
+  Owner decisions 2026-12-08:
+  - [x] active-segment recovery (`recover.rs`): the **whole** active segment is scanned
+    (size, complete body, CRC/magic/attributes via `assign_offsets`, offset = previous +
+    1) and its `.index` rebuilt from the scan (never trusted: not fsynced per append).
+    A torn tail is truncated and fsynced only if the first bad message is incomplete, or
+    everything from it to the end is zero bytes (rule "a+"). Anything else is corruption.
+  - [x] `Log::open` (crate-private): orphan `.index` files deleted, sealed segments
+    trusted (fsynced at roll, D8) with their stored index, the active segment recovered,
+    directory fsynced, log start / next offset / high watermark restored. A directory
+    without segments starts fresh. A broken sealed segment fails the partition (no
+    recovery beyond the active segment).
+  - [x] `LogManager::open(data_dir, config)` reopens every `<topic>-<partition>` directory
+    instead of refusing. One that fails is logged at error level and fails alone: `get`
+    gives `None`, `get_or_create` gives `Io` (broker: -1), its files stay untouched.
+  - [x] broker: partitions found in `data_dir` at startup are checked against etcd once
+    on first use (ours serves, elsewhere 6, missing 3, etcd down -1 and retried); logs
+    created later keep the cached rule. A failed partition answers -1, warn per request.
+  - [x] Real binaries: `kill -9` of 2 brokers, then a torn half-message, a zero tail and a
+    mid-segment CRC flip on three partitions; after restart the tails were cut, offsets
+    continued, and the corrupted partition failed alone with its files unchanged.
 - M3 follow-ups (noted, not fixed yet):
   - `find_message` does one 12-byte `pread` per message while scanning: read the whole
     scan window (index entry → target, ~`index_interval_bytes`) in one `pread`.
@@ -109,22 +131,41 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
   | `RUST_LOG` | - | `info` | log level |
 
   A data dir remembers its broker id in `broker.id`; starting another id on it fails.
-  Until log reopen (PLAN §5 stretch 2), a restarted broker needs a fresh data dir.
+  Without log reopen (#19 alone), a restarted broker needs a fresh data dir and a fresh
+  etcd. With `feat/storage-reopen`, a restart keeps its data, **as long as etcd keeps
+  its placements too**: reopened partitions are checked against etcd, so after an etcd
+  reset they answer 3 or 6 until the topic is placed the same way again. For Compose
+  that means a volume for each broker's `/data` **and** for etcd, or neither.
 - **Build note:** `etcd-client` needs `protoc` at build time. macOS: `brew install
   protobuf`; Docker build stage (Debian): `apt-get install -y protobuf-compiler`.
 - **Broker answers Metadata and CreateTopic** (on #14, not merged yet), and **Produce,
-  Fetch and ListOffsets** (on `feat/broker-storage`, not pushed yet): errors 1, 2, 3, 6,
+  Fetch and ListOffsets** (on #19, not merged yet): errors 1, 2, 3, 6,
   10 and -1 as above; clients refresh metadata on 3 and 6. Long-poll Fetch holds its
   connection for up to `max_wait_ms` (D5: one fetch connection per partition).
 - **Shutdown:** the broker revokes its lease on SIGTERM (`docker stop`) or Ctrl-C, so its
   key goes at once; a killed broker's key goes within 10 s.
 
 ## Blocked on / needs from others
-- #8-#11 and #14 merged on `main` (Hardik). `feat/broker-storage` is stacked on them
-  until then.
+- #8-#11 and #14 merged on `main` (Hardik). `feat/broker-storage` (#19) is stacked on
+  them until then, and `feat/storage-reopen` on #19.
+- Not blocking, for Track 3 (`mk`): `mk offsets <topic>` aborts for the whole topic when
+  one partition answers -1 (e.g. a partition that failed to reopen); `mk offsets -p N`
+  works. Printing the error on that partition's row and going on would help.
 
 ## Contract change requests
 - storage.md §11 (draft): `LogManager::open` takes `data_dir` as its own argument
   and no stamper (`open(data_dir, config)`), not inside `LogConfig`; `Log::append`
-  calls `assign_offsets` itself (D4). Owner decisions 2026-12-06 and 2026-12-08. Update §11 (and drop `data_dir` from the §12 per-log table) when the
-  contract goes from draft to decided after M0.
+  calls `assign_offsets` itself (D4). Owner decisions 2026-12-06 and 2026-12-08.
+  Update §11 (and drop `data_dir` from the §12 per-log table) when the contract goes
+  from draft to decided after M0.
+- Notes for storage.md when it goes to decided (PLAN §6), owner decisions 2026-12-08:
+  - §6/D8: a failed fsync fails that partition's log until restart (appends `Io`, reads
+    keep working); no per-append index fsync.
+  - §9 (if stretch 2 merges): the whole active segment is scanned and its index rebuilt;
+    a torn tail is an incomplete last message or an all-zero rest of the file (rule
+    "a+"), anything else fails only that partition (-1, files untouched); sealed
+    segments are trusted, not rebuilt; reopened partitions are checked against etcd
+    once. No clean-shutdown marker.
+  - §9: **a complete message that was written but not fsynced before a crash survives
+    reopen even though it was never acked, so a retrying producer can create a
+    duplicate (at-least-once, P3).**
