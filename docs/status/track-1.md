@@ -9,15 +9,25 @@ as the code it describes. Format: docs/AGENTS.md, section 8.
 ## Stage
 M0 (contracts, together): decided and merged (#13, D1-D14)
 M1 (storage): in review (#8 → #9 → #10/#11)
-M2 (broker): started on branch `feat/broker-server`
+M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
+`feat/broker-storage` (stacked on #14 and #10/#11)
 
 ## Done on main
 - nothing yet (scaffold only)
 
 ## In progress
-- Storage M1 in review: #8 (contract draft), #9 (segments), #10 (LogManager, D9 topic
-  names), #11 (notifier). See those branches' status file for details.
-- Broker on `feat/broker-server` (from `main`):
+- Storage M1 in review: #8 (contract draft `docs/contracts/storage.md`), #9 (segments,
+  sparse index, `Log`, roll by size), #10 (`LogManager`, D9 topic names), #11 (notifier).
+  - [x] segment files: `{base_offset:020}.log` naming, create/open, append, read by position
+  - [x] sparse offset index: 8-byte `.index` entries every `index_interval_bytes`, lookup
+  - [x] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
+    (lock-free readers over a pre-allocated index buffer)
+  - [x] segment roll by size (sealed segment fsynced at roll; `segment_ms` roll is M3)
+  - [x] `LogManager`: one per broker, `data_dir/<topic>-<partition>/`, `get`,
+    `get_or_create`, topic-name check in `validate_topic_name`, lowercase
+    `[a-z0-9._-]`, 1-200 chars, not `.`/`..` (D9). Refuses an existing data dir until
+    crash recovery (M3).
+- Broker on `feat/broker-server` (#14, from `main`):
   - [x] settings (flags with env fallbacks) and `data_dir/broker.id` check
   - [x] etcd registration (D12): `/mk/brokers/<id>` on a 10 s lease, create-only, keep-alive
     every TTL/3, keeps serving and recovers in the background, lease revoked on
@@ -36,7 +46,15 @@ M2 (broker): started on branch `feat/broker-server`
     `mk create chat --partitions 6` (6 partitions round-robin, 36 on repeat), `mk topics`
     (leader `none` once a broker stops).
   - [ ] **Produce, Fetch, ListOffsets answer error -1 (UNKNOWN)** for now (TODO in
-    `dispatch.rs`), until storage (#9/#10/#11) is on `main`.
+    `dispatch.rs`), until storage is wired in on `feat/broker-storage`.
+- M3 follow-ups (noted, not fixed yet):
+  - Produce parses every set twice (stamper, then `message_bounds`): once the real
+    `assign_offsets` is in, have the stamper return the message bounds.
+  - `find_message` does one 12-byte `pread` per message while scanning: read the whole
+    scan window (index entry → target, ~`index_interval_bytes`) in one `pread`.
+  - A sealed segment keeps its full pre-allocated index buffer (`segment_bytes /
+    index_interval_bytes + 1` slots, 128 KiB by default): shrink it to the used length
+    when the segment is sealed.
 
 ## Ready for other tracks to use
 - **Broker settings** (on `feat/broker-server`, not merged yet; names are final). Each
@@ -61,7 +79,11 @@ M2 (broker): started on branch `feat/broker-server`
   key goes at once; a killed broker's key goes within 10 s.
 
 ## Blocked on / needs from others
-- `mk-storage` (#9/#10/#11, Hardik merging) for Produce, Fetch and ListOffsets.
+- #8-#11 and #14 merged on `main` (Hardik). `feat/broker-storage` is stacked on them
+  until then.
 
 ## Contract change requests
-- none on this branch (storage.md requests are on #10)
+- storage.md §11 (draft): `LogManager::open` takes `data_dir` as its own argument
+  (`open(data_dir, config, stamper)`), not inside `LogConfig`. Owner decision
+  2026-12-06. Update §11 (and drop `data_dir` from the §12 per-log table) when the
+  contract goes from draft to decided after M0.
