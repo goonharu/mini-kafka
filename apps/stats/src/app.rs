@@ -3,9 +3,11 @@
 //!
 //! On a watch event the member commits what it counted, stops its readers and
 //! rebalances. On `NotOwner` it rebalances without committing. On a lost lease
-//! it joins again as a new member (new consumer id), since the old lease and
-//! its owner keys are gone. On Ctrl-C or SIGTERM it commits and leaves the
-//! group, so the others rebalance at once instead of after the lease expires.
+//! it first tries to leave (revoke the old lease, at most [`LEAVE_TIMEOUT`]),
+//! since keep-alive can fail while etcd still holds the lease and its owner
+//! keys, then joins again as a new member (new consumer id). On Ctrl-C or
+//! SIGTERM it commits and leaves the group, so the others rebalance at once
+//! instead of after the lease expires.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -31,6 +33,8 @@ const MAX_WAIT_MS: i32 = 1_000;
 const RETRY_PAUSE: Duration = Duration::from_secs(1);
 /// Most partitions in one guarded commit (etcd's default `--max-txn-ops`).
 const MAX_COMMIT: usize = 128;
+/// Most time the best-effort leave before a rejoin may take (etcd may be down).
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// An error that stops the app.
 pub type AppError = Box<dyn std::error::Error + Send + Sync>;
@@ -133,6 +137,7 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> Re
                 Err(e) => {
                     warn(&format!("{id}: rebalance failed: {e}"));
                     if is_lost(&member) {
+                        leave_before_rejoin(member, &id).await;
                         continue 'member;
                     }
                     if pause(&mut shutdown).await {
@@ -172,6 +177,7 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> Re
             drop(tx);
 
             let Some(mut lost) = member.membership().map(|m| m.lost_signal()) else {
+                leave_before_rejoin(member, &id).await;
                 continue 'member;
             };
             let mut tick =
@@ -222,6 +228,7 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> Re
                     warn(&format!(
                         "{id}: member lease lost; joining again with a new consumer id"
                     ));
+                    leave_before_rejoin(member, &id).await;
                     continue 'member;
                 }
                 Stop::Shutdown => {
@@ -284,6 +291,30 @@ async fn leave(member: GroupMember) {
     }
 }
 
+/// Best-effort leave before joining again after a lost lease. Keep-alive can
+/// fail while etcd still holds the lease; revoking it removes the old member
+/// and owner keys now instead of up to 10 s later, so they do not conflict
+/// with the new member's claims. Never blocks longer than [`LEAVE_TIMEOUT`].
+async fn leave_before_rejoin(member: GroupMember, id: &str) {
+    if let Err(e) = within(LEAVE_TIMEOUT, member.close()).await {
+        warn(&format!(
+            "{id}: leaving the old member failed, joining again anyway: {e}"
+        ));
+    }
+}
+
+/// Runs `fut` for at most `limit`; an error or a timeout becomes a message.
+async fn within<E: std::fmt::Display>(
+    limit: Duration,
+    fut: impl Future<Output = Result<(), E>>,
+) -> Result<(), String> {
+    match tokio::time::timeout(limit, fut).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err(format!("no answer within {limit:?}")),
+    }
+}
+
 /// Waits [`RETRY_PAUSE`]; returns `true` if `shutdown` completed first.
 async fn pause<F: Future<Output = ()>>(shutdown: &mut Pin<&mut F>) -> bool {
     tokio::select! {
@@ -319,5 +350,32 @@ pub async fn shutdown_signal() {
 async fn ctrl_c() {
     if tokio::signal::ctrl_c().await.is_err() {
         std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHORT: Duration = Duration::from_millis(20);
+
+    #[tokio::test]
+    async fn within_passes_ok_through() {
+        assert_eq!(within(SHORT, async { Ok::<(), String>(()) }).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn within_turns_an_error_into_its_message() {
+        let r = within(SHORT, async { Err::<(), _>("lease not found") }).await;
+        assert_eq!(r, Err("lease not found".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn within_gives_up_on_a_hung_leave() {
+        let hung = std::future::pending::<Result<(), String>>();
+        let r = tokio::time::timeout(Duration::from_secs(2), within(SHORT, hung))
+            .await
+            .expect("within returns after its limit");
+        assert!(r.unwrap_err().starts_with("no answer within"));
     }
 }
