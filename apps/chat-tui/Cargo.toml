@@ -3,4 +3,19 @@ name = "mk-chat-tui"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "mk-chat"
+path = "src/main.rs"
+
 [dependencies]
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+# Same hash as the producer's partitioner (D7), to pick the room's partition.
+crc32fast = "1"
+# The CLI library: `Admin` for Metadata and the `PartitionReader` fetch loop.
+mk = { version = "0.1.0", path = "../../crates/cli" }
+mk-client = { version = "0.1.0", path = "../../crates/client" }
+mk-protocol = { version = "0.1.0", path = "../../crates/protocol" }
+# The full-screen terminal UI; its `crossterm` re-export reads the keyboard.
+ratatui = "0.30"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

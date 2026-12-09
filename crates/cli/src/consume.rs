@@ -5,7 +5,8 @@
 //! The reader keeps its own position and commits nothing.
 //!
 //! This is the CLI's own small fetch loop; it can move onto Track 2's consumer
-//! (assign mode in `mk-client`) once that lands.
+//! (assign mode in `mk-client`) once that lands. [`PartitionReader`] is
+//! public so the chat app can read its room's partition the same way.
 
 use std::borrow::Cow;
 use std::io::Write;
@@ -121,7 +122,11 @@ pub async fn run(
             client_id: client_id.to_owned(),
             topic: args.topic.clone(),
             partition,
-            from_beginning: args.from_beginning,
+            start: if args.from_beginning {
+                Start::Earliest
+            } else {
+                Start::Latest
+            },
             max_wait_ms: args.max_wait_ms,
             timeout,
             events: events.clone(),
@@ -177,11 +182,53 @@ async fn partitions_to_read(
     }
 }
 
-/// What a partition reader tells the printer.
-enum Event {
-    /// A message to print.
-    Message { partition: i32, message: Message },
-    /// A problem the reader is retrying.
+/// Where a [`PartitionReader`] starts, and starts again after its offset
+/// falls out of range (D8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// The first offset still on disk.
+    Earliest,
+    /// The log end: only messages produced from now on.
+    Latest,
+    /// Up to this many messages before the log end, then everything new.
+    Recent(u64),
+}
+
+impl Start {
+    /// Where this start lands, given the partition's earliest and latest
+    /// (log end) offsets.
+    pub fn offset(self, earliest: i64, latest: i64) -> i64 {
+        match self {
+            Self::Earliest => earliest,
+            Self::Latest => latest,
+            Self::Recent(n) => {
+                let back = i64::try_from(n).unwrap_or(i64::MAX);
+                latest.saturating_sub(back).max(earliest)
+            }
+        }
+    }
+
+    /// How a warning names this start.
+    fn describe(self) -> String {
+        match self {
+            Self::Earliest => "the earliest offset".into(),
+            Self::Latest => "the latest offset".into(),
+            Self::Recent(n) => format!("the last {n} messages"),
+        }
+    }
+}
+
+/// What a [`PartitionReader`] sends to its listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A message read from `partition`, in offset order.
+    Message {
+        /// The partition it came from.
+        partition: i32,
+        /// The message, CRC checked (D2).
+        message: Message,
+    },
+    /// A problem the reader is retrying; each is sent once until it clears.
     Warning(String),
     /// The reader stopped for good.
     Failed(String),
@@ -195,22 +242,37 @@ enum Problem {
     Fatal(String),
 }
 
-/// Reads one partition in a loop on its own connection (D5).
-struct PartitionReader {
-    admin: Admin,
-    client_id: String,
-    topic: String,
-    partition: i32,
-    from_beginning: bool,
-    max_wait_ms: u32,
-    timeout: Duration,
-    events: mpsc::Sender<Event>,
+/// Reads one partition in a loop on its own connection (D5), with
+/// long-poll Fetches, and sends every message to `events`.
+///
+/// It finds the partition's leader through Metadata, reconnects (refreshing
+/// the leader) with growing back-off after any retriable problem, and drops a
+/// partial last message (D5). It stops when `events` is closed or on a
+/// corrupt message.
+#[derive(Debug, Clone)]
+pub struct PartitionReader {
+    /// Used for Metadata lookups of the partition's leader.
+    pub admin: Admin,
+    /// Sent in every request header.
+    pub client_id: String,
+    /// Topic to read.
+    pub topic: String,
+    /// Partition to read.
+    pub partition: i32,
+    /// Where to start.
+    pub start: Start,
+    /// How long the broker may hold each Fetch (long-poll).
+    pub max_wait_ms: u32,
+    /// Time limit for a connect or a request, on top of `max_wait_ms`.
+    pub timeout: Duration,
+    /// Where messages, warnings and the final failure go.
+    pub events: mpsc::Sender<Event>,
 }
 
 impl PartitionReader {
-    /// Reads until the printer stops listening or a fatal error. Retriable
+    /// Reads until the listener drops its receiver or a fatal error. Retriable
     /// problems are reported once each, then retried with growing back-off.
-    async fn run(self) {
+    pub async fn run(self) {
         let mut conn = None;
         let mut next = None;
         let mut backoff = FIRST_BACKOFF;
@@ -290,12 +352,8 @@ impl PartitionReader {
                 // lost its data: start over from the reset point (D8).
                 *next = None;
                 return Err(self.retry(&format!(
-                    "offset {offset} is out of range, starting again from the {} offset",
-                    if self.from_beginning {
-                        "earliest"
-                    } else {
-                        "latest"
-                    }
+                    "offset {offset} is out of range, starting again from {}",
+                    self.start.describe()
                 )));
             }
             code => {
@@ -348,16 +406,25 @@ impl PartitionReader {
         }
     }
 
-    /// The earliest or latest offset, as asked, from ListOffsets.
+    /// The offset [`Self::start`] asks for, from ListOffsets.
     async fn start_offset(&self, conn: &mut Connection) -> Result<i64, Problem> {
+        let earliest = match self.start {
+            Start::Latest => 0,
+            _ => self.list_offset(conn, ListOffsetsRequest::EARLIEST).await?,
+        };
+        let latest = match self.start {
+            Start::Earliest => 0,
+            _ => self.list_offset(conn, ListOffsetsRequest::LATEST).await?,
+        };
+        Ok(self.start.offset(earliest, latest))
+    }
+
+    /// One ListOffsets lookup (`time` is EARLIEST or LATEST).
+    async fn list_offset(&self, conn: &mut Connection, time: i64) -> Result<i64, Problem> {
         let request = Request::ListOffsets(ListOffsetsRequest {
             topic: self.topic.clone(),
             partition: self.partition,
-            time: if self.from_beginning {
-                ListOffsetsRequest::EARLIEST
-            } else {
-                ListOffsetsRequest::LATEST
-            },
+            time,
         });
         match self.call(conn, &request, self.timeout).await? {
             Response::ListOffsets(r) if r.error.is_ok() => Ok(r.offset),
@@ -413,6 +480,16 @@ mod tests {
             key_separator: key_separator.map(str::to_owned),
             verbose,
         }
+    }
+
+    #[test]
+    fn start_offsets() {
+        assert_eq!(Start::Earliest.offset(3, 10), 3);
+        assert_eq!(Start::Latest.offset(3, 10), 10);
+        assert_eq!(Start::Recent(4).offset(3, 10), 6);
+        assert_eq!(Start::Recent(50).offset(3, 10), 3);
+        assert_eq!(Start::Recent(u64::MAX).offset(0, 10), 0);
+        assert_eq!(Start::Recent(0).offset(0, 10), 10);
     }
 
     #[test]

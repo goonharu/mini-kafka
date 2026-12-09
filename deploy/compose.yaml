@@ -107,3 +107,15 @@ services:
     environment:
       MK_BOOTSTRAP: broker-1:9092,broker-2:9092,broker-3:9092
     entrypoint: ["mk"]
+
+  # The chat app: `docker compose run --rm chat -u alice -r room1` (run gives
+  # it a terminal). Every chat client reads its room's partition directly.
+  chat:
+    image: mini-kafka:dev
+    pull_policy: never
+    profiles: [tools]
+    environment:
+      MK_BOOTSTRAP: broker-1:9092,broker-2:9092,broker-3:9092
+    stdin_open: true
+    tty: true
+    entrypoint: ["mk-chat"]
