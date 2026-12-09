@@ -627,6 +627,15 @@ dependencies = [
 [[package]]
 name = "mk"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "clap",
+ "futures-util",
+ "mk-client",
+ "mk-protocol",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "mk-archiver"
@@ -657,9 +666,14 @@ version = "0.1.0"
 name = "mk-client"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "crc32fast",
  "etcd-client",
+ "futures-util",
  "getrandom 0.3.4",
+ "mk-protocol",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -679,6 +693,15 @@ dependencies = [
 [[package]]
 name = "mk-stats"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "etcd-client",
+ "futures-util",
+ "mk-client",
+ "mk-protocol",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "mk-storage"

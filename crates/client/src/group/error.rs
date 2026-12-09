@@ -1,8 +1,9 @@
 //! Temporary error type for `group/`.
 //!
 //! Mirrors the `ClientError` variants requested in etcd-keys.md §8 (`Etcd`,
-//! `InvalidName`). It is replaced by the shared `ClientError` once `error.rs` lands
-//! on `main` with #6; until then `group/` cannot depend on it (AGENTS.md §5).
+//! `NotOwner`, `RebalanceFailed`, `InvalidName`). It is replaced by the shared
+//! `ClientError` once `error.rs` lands on `main` with #6; until then `group/`
+//! cannot depend on it (AGENTS.md §5).
 
 use std::error::Error;
 use std::fmt;
@@ -16,6 +17,12 @@ pub enum GroupError {
     Etcd(Arc<dyn Error + Send + Sync>),
     /// A topic, group or consumer id is outside the allowed charset (D9). Not retriable.
     InvalidName,
+    /// Claims still failed after 10 rounds (etcd-keys.md §6 step 5); the member has
+    /// left the group. Not retriable.
+    RebalanceFailed,
+    /// A guarded commit failed: at least one partition is no longer owned by this
+    /// member (etcd-keys.md §7). Nothing was written. Not retriable; rebalance.
+    NotOwner,
 }
 
 impl GroupError {
@@ -32,6 +39,12 @@ impl fmt::Display for GroupError {
         match self {
             GroupError::Etcd(e) => write!(f, "etcd: {e}"),
             GroupError::InvalidName => f.write_str("invalid topic, group or consumer id"),
+            GroupError::RebalanceFailed => {
+                f.write_str("rebalance failed: partition claims kept conflicting")
+            }
+            GroupError::NotOwner => {
+                f.write_str("commit rejected: a partition is no longer owned by this member")
+            }
         }
     }
 }
@@ -40,7 +53,7 @@ impl Error for GroupError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             GroupError::Etcd(e) => Some(e.as_ref()),
-            GroupError::InvalidName => None,
+            GroupError::InvalidName | GroupError::RebalanceFailed | GroupError::NotOwner => None,
         }
     }
 }
@@ -66,6 +79,20 @@ mod tests {
     #[test]
     fn invalid_name_has_no_source() {
         assert!(GroupError::InvalidName.source().is_none());
+    }
+
+    #[test]
+    fn not_owner_has_a_message_and_no_source() {
+        let e = GroupError::NotOwner;
+        assert!(e.to_string().contains("no longer owned"));
+        assert!(e.source().is_none());
+    }
+
+    #[test]
+    fn rebalance_failed_has_a_message_and_no_source() {
+        let e = GroupError::RebalanceFailed;
+        assert!(e.to_string().contains("rebalance failed"));
+        assert!(e.source().is_none());
     }
 
     #[test]
