@@ -94,6 +94,29 @@ impl GroupSnapshot {
         })
     }
 
+    /// A snapshot built in memory, for unit tests elsewhere in `group/`.
+    /// `members` are `(consumer id, "topic1,topic2")`, `partitions` are
+    /// `(topic, partition numbers)`.
+    #[cfg(test)]
+    pub(crate) fn for_tests(
+        group: &str,
+        topics: &[&str],
+        members: &[(&str, &str)],
+        partitions: &[(&str, &[i32])],
+    ) -> Self {
+        let mut s = GroupSnapshot::empty(group, topics).expect("valid test names");
+        for (id, value) in members {
+            let topics = value.split(',').map(str::to_owned).collect();
+            s.members.insert((*id).to_owned(), topics);
+        }
+        for (topic, parts) in partitions {
+            let mut parts = parts.to_vec();
+            parts.sort_unstable();
+            s.partitions.insert((*topic).to_owned(), parts);
+        }
+        s
+    }
+
     fn add_members(&mut self, prefix: &str, kvs: Vec<(String, String)>) {
         for (k, v) in kvs {
             match parse_member(prefix, &k, &v) {

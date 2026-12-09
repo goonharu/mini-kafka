@@ -106,9 +106,58 @@ pub fn parse_member(prefix: &str, key: &str, value: &str) -> Option<(String, Vec
     Some((id.to_owned(), topics))
 }
 
+/// The prefix of all of a group's owner keys: `/mk/groups/<group>/owners/`.
+pub fn owners_prefix(group: &str) -> Result<String, GroupError> {
+    validate_name(group)?;
+    Ok(format!("{ROOT}/groups/{group}/owners/"))
+}
+
+/// Builds the owner key `/mk/groups/<group>/owners/<topic>/<partition>`
+/// (etcd-keys.md §6). `partition` comes from a snapshot, so it is >= 0.
+pub fn owner_key(group: &str, topic: &str, partition: i32) -> Result<String, GroupError> {
+    validate_name(group)?;
+    validate_topic(topic)?;
+    Ok(format!("{ROOT}/groups/{group}/owners/{topic}/{partition}"))
+}
+
+/// Builds the committed-offset key `/mk/groups/<group>/offsets/<topic>/<partition>`
+/// (etcd-keys.md §7).
+pub fn offset_key(group: &str, topic: &str, partition: i32) -> Result<String, GroupError> {
+    validate_name(group)?;
+    validate_topic(topic)?;
+    Ok(format!("{ROOT}/groups/{group}/offsets/{topic}/{partition}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_and_offset_keys_use_the_contract_layout() {
+        assert_eq!(owners_prefix("stats").unwrap(), "/mk/groups/stats/owners/");
+        assert_eq!(
+            owner_key("stats", "chat", 10).unwrap(),
+            "/mk/groups/stats/owners/chat/10"
+        );
+        assert_eq!(
+            offset_key("stats", "chat", 2).unwrap(),
+            "/mk/groups/stats/offsets/chat/2"
+        );
+        assert!(
+            owner_key("stats", "chat", 0)
+                .unwrap()
+                .starts_with(&owners_prefix("stats").unwrap())
+        );
+    }
+
+    #[test]
+    fn owner_and_offset_keys_reject_bad_names() {
+        assert!(invalid(owners_prefix("a/b")));
+        assert!(invalid(owner_key("a/b", "chat", 0)));
+        assert!(invalid(owner_key("stats", "Chat", 0)));
+        assert!(invalid(offset_key("a/b", "chat", 0)));
+        assert!(invalid(offset_key("stats", "Chat", 0)));
+    }
 
     fn invalid(r: Result<impl std::fmt::Debug, GroupError>) -> bool {
         matches!(r, Err(GroupError::InvalidName))
