@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use bytes::Bytes;
+use tokio::sync::watch;
 
 use crate::config::LogConfig;
 use crate::error::{Result, StorageError};
@@ -124,6 +125,9 @@ pub struct Log {
     stamper: Arc<dyn OffsetStamper>,
     writer: Mutex<Writer>,
     end: RwLock<Arc<LogEnd>>,
+    /// New-data notifier (§10): holds the high watermark, changed after each
+    /// append that publishes messages.
+    new_data: watch::Sender<i64>,
 }
 
 impl std::fmt::Debug for Log {
@@ -170,13 +174,37 @@ impl Log {
             sealed: Arc::new(BTreeMap::new()),
         };
         let end = Arc::new(writer.snapshot());
+        let (new_data, _) = watch::channel(end.high_watermark);
         Ok(Log {
             dir: dir.to_path_buf(),
             config,
             stamper,
             writer: Mutex::new(writer),
             end: RwLock::new(end),
+            new_data,
         })
+    }
+
+    /// Subscribes to new data (§10): the receiver holds the high watermark
+    /// and is marked changed each time an append publishes messages.
+    ///
+    /// For the broker's long-poll Fetch: when the requested offset equals the
+    /// high watermark, await `changed()` (with the request's `max_wait_ms` as
+    /// a timeout), then `read` again.
+    ///
+    /// - The value is updated only *after* the new snapshot is published, so
+    ///   a `read` after a wakeup always sees the new messages.
+    /// - Like any `watch` channel it keeps only the latest value: several
+    ///   appends between two checks give one wakeup with the newest high
+    ///   watermark. A reader compares it with its offset, never counts wakeups.
+    /// - Rolls, rejected sets and empty sets do not change it.
+    /// - When the `Log` is dropped, `changed()` returns an error: the waiter
+    ///   should stop waiting.
+    ///
+    /// Works without a tokio runtime (only `tokio::sync`), so storage stays
+    /// testable on plain threads.
+    pub fn subscribe(&self) -> watch::Receiver<i64> {
+        self.new_data.subscribe()
     }
 
     /// The partition directory.
@@ -249,6 +277,10 @@ impl Log {
         }
         w.next_offset = base_offset + count as i64;
         self.publish(w.snapshot());
+        // After publishing, still under the writer lock: waiters woken here
+        // find the messages, and notifications go out in append order.
+        // `send_replace` stores the value even when nobody is subscribed.
+        self.new_data.send_replace(w.next_offset);
         Ok(AppendInfo {
             base_offset,
             last_offset: w.next_offset - 1,
@@ -942,5 +974,133 @@ mod tests {
             let got = read_all(&log, offset);
             assert_eq!(got[0], (offset, (offset as u32).to_be_bytes().to_vec()));
         }
+    }
+
+    // ---- new-data notifier (§10) ----
+
+    #[test]
+    fn subscribe_starts_at_the_high_watermark_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), LogConfig::default());
+        append_n(&log, 0, 2);
+        let rx = log.subscribe();
+        assert_eq!(*rx.borrow(), 2);
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn append_notifies_with_the_new_high_watermark() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), LogConfig::default());
+        let mut rx = log.subscribe();
+        log.append(&mut message_set(&[b"a", b"b"])).unwrap();
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow_and_update(), 2);
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn several_appends_coalesce_into_the_latest_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), LogConfig::default());
+        let mut rx = log.subscribe();
+        append_n(&log, 0, 5);
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow_and_update(), 5);
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn empty_rejected_and_roll_only_changes_do_not_notify() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        append_n(&log, 0, 3); // segment 0 full
+        let mut rx = log.subscribe();
+
+        log.append(&mut []).unwrap();
+        let mut bad = message_set(&[b"xxxx"]);
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        log.append(&mut bad).unwrap_err();
+        assert!(!rx.has_changed().unwrap());
+
+        // The next append rolls and then writes: exactly one change, value 4.
+        append_n(&log, 3, 1);
+        assert_eq!(segment_bases(&log), [0, 3]);
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow_and_update(), 4);
+    }
+
+    #[test]
+    fn notified_reader_finds_the_new_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Arc::new(new_log(dir.path(), small_config()));
+        let mut rx = log.subscribe();
+        let writer = {
+            let log = Arc::clone(&log);
+            thread::spawn(move || append_n(&log, 0, 500))
+        };
+        // Follow the log like a long-polling consumer: wait, read, repeat.
+        let mut next = 0;
+        while next < 500 {
+            let hwm = *rx.borrow_and_update();
+            while next < hwm {
+                let got = read_all(&log, next);
+                assert!(!got.is_empty(), "notified up to {hwm} but {next} is empty");
+                next = got.last().unwrap().0 + 1;
+            }
+            if next < 500 {
+                // Blocking wait without a runtime.
+                tokio_block_on(rx.changed()).unwrap();
+            }
+        }
+        writer.join().unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn long_poll_wakes_on_append_and_times_out_without_one() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = Arc::new(new_log(dir.path(), LogConfig::default()));
+        let mut rx = log.subscribe();
+
+        // Nothing appended: the wait times out (like max_wait_ms expiring).
+        let waited = timeout(Duration::from_millis(20), rx.changed()).await;
+        assert!(waited.is_err());
+
+        let writer = {
+            let log = Arc::clone(&log);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(20));
+                log.append(&mut message_set(&[b"hi"])).unwrap();
+            })
+        };
+        timeout(Duration::from_secs(5), rx.changed())
+            .await
+            .expect("not woken by append")
+            .unwrap();
+        assert_eq!(*rx.borrow(), 1);
+        assert_eq!(read_all(&log, 0), [(0, b"hi".to_vec())]);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn dropping_the_log_ends_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), LogConfig::default());
+        let mut rx = log.subscribe();
+        drop(log);
+        assert!(tokio_block_on(rx.changed()).is_err());
+    }
+
+    /// Runs a future to completion on a throwaway current-thread runtime.
+    fn tokio_block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(f)
     }
 }
