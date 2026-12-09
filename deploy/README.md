@@ -61,7 +61,7 @@ dc run --rm mk consume chat --from-beginning --key-separator : -n 3  # T3: repla
 The replay shows the log is kept: a consumer can reread it from any offset (the paper's
 pull model).
 
-**Chat** (P4, needs the `chat` service from #25). Close T1 and T2 (Ctrl-C, Ctrl-D) and
+**Chat** (P4). Close T1 and T2 (Ctrl-C, Ctrl-D) and
 start two chat clients in the same room. Each needs a real terminal.
 
 ```sh
@@ -81,9 +81,8 @@ Type in either one; both windows show the line a moment later. Point out:
 
 Esc or Ctrl-C leaves the chat.
 
-**3. Consumer group: two stats instances split the topic** (Track 2, `apps/stats`; needs
-`stats-1` and `stats-2` from `feat/deploy-stats`). Both started with `dc up -d` and joined
-the group `stats`. Each prints per-room counts and each partition's lag every 5 s, and
+**3. Consumer group: two stats instances split the topic** (Track 2, `apps/stats`).
+`stats-1` and `stats-2` both started with `dc up -d` and joined the group `stats`. Each prints per-room counts and each partition's lag every 5 s, and
 commits.
 
 ```sh
@@ -115,9 +114,11 @@ dc kill stats-2     # crash: stats-1 takes over after the 10 s lease expires
 - **`kill`** gives no warning: the owner keys stay until the 10 s lease expires, then the
   survivor rebalances. That is the failure detector (etcd leases instead of the paper's
   ZooKeeper ephemeral nodes).
-- **Nothing is counted twice:** the survivor starts each partition it takes over at the
-  committed offset (D3, guarded commits D13). Messages read but not yet committed would
-  be read again: at-least-once (P3).
+- **Where the survivor starts:** each partition it takes over starts at its committed
+  offset (D3, guarded commits D13). After `stop` that is exactly where the member left
+  off, since it committed on SIGTERM. After `kill`, the messages it read since its last
+  commit (up to 5 s of them) are read again and counted again: at-least-once (P3), so
+  nothing is lost but some messages can be processed twice.
 
 Bring it back with `dc start stats-2`.
 
