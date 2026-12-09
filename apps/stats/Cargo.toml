@@ -3,4 +3,22 @@ name = "mk-stats"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "mk-stats"
+path = "src/main.rs"
+
 [dependencies]
+# A group member on etcd (D13) plus the shared Connection and Cluster (D7).
+mk-client = { version = "0.1.0", path = "../../crates/client", features = ["group"] }
+# Fetch and ListOffsets bodies, decode_message_set (D2, D5).
+mk-protocol = { version = "0.1.0", path = "../../crates/protocol" }
+# The etcd client handed to GroupMember::join.
+etcd-client = "0.21"
+# Runtime, timers, channels, and Ctrl-C/SIGTERM for a clean close.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+
+[dev-dependencies]
+# The fake broker in tests/reader.rs (same crates mk-client uses).
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio-util = { version = "0.7", features = ["codec"] }

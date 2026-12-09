@@ -190,11 +190,9 @@ impl Dispatcher {
         }
     }
 
+    /// CreateTopic: [`Cluster::create_topic`] validates (before any etcd
+    /// call) and places; its error gives the wire code.
     async fn create_topic(&self, req: CreateTopicRequest) -> CreateTopicResponse {
-        if let Err(error) = req.validate() {
-            tracing::info!(topic = %req.topic, partitions = req.partitions, ?error, "create topic rejected");
-            return CreateTopicResponse { error };
-        }
         let error = match self.cluster.create_topic(&req.topic, req.partitions).await {
             Ok(_) => ErrorCode::None,
             Err(e) => {
