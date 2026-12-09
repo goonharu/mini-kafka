@@ -1,7 +1,7 @@
 //! Mini Kafka wire protocol.
 //!
-//! Implements the contract in `docs/contracts/protocol.md`. That contract is
-//! still a draft: no D# in `docs/DECISIONS.md` covers it yet.
+//! Implements the contract in `docs/contracts/protocol.md`, decided by the
+//! group as D1–D6 and D8–D12 in `docs/DECISIONS.md`.
 //!
 //! # How the pieces fit
 //!

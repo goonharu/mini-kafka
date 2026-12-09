@@ -19,11 +19,18 @@ pub struct Admin {
     timeout: Duration,
 }
 
-/// The offset range of one partition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The offset range of one partition, or why it could not be read.
+#[derive(Debug)]
 pub struct PartitionOffsets {
     /// Partition id.
     pub partition: i32,
+    /// The range, or the error its leader (or finding it) gave.
+    pub range: Result<OffsetRange, CliError>,
+}
+
+/// Earliest and latest offset of a partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OffsetRange {
     /// First offset still stored.
     pub earliest: i64,
     /// Offset the next message will get (the high watermark).
@@ -93,7 +100,12 @@ impl Admin {
     }
 
     /// Earliest and latest offset of every partition of `topic` (or of just
-    /// `only`), asked of each partition's leader.
+    /// `only`), asked of each partition's leader, sorted by partition.
+    ///
+    /// A partition that cannot be read (no leader, a broker error, its
+    /// leader not answering) gets its error in its own entry and the others
+    /// are still asked. `Err` means no partition was asked: no bootstrap
+    /// broker answered, or the topic or `only` does not exist.
     pub async fn offsets(
         &self,
         topic: &str,
@@ -121,15 +133,27 @@ impl Admin {
         for partition in ids {
             out.push(PartitionOffsets {
                 partition,
-                earliest: self
-                    .list_offset(&metadata, topic, partition, ListOffsetsRequest::EARLIEST)
-                    .await?,
-                latest: self
-                    .list_offset(&metadata, topic, partition, ListOffsetsRequest::LATEST)
-                    .await?,
+                range: self.range(&metadata, topic, partition).await,
             });
         }
         Ok(out)
+    }
+
+    /// Both ends of one partition; stops at the first error.
+    async fn range(
+        &self,
+        metadata: &MetadataResponse,
+        topic: &str,
+        partition: i32,
+    ) -> Result<OffsetRange, CliError> {
+        Ok(OffsetRange {
+            earliest: self
+                .list_offset(metadata, topic, partition, ListOffsetsRequest::EARLIEST)
+                .await?,
+            latest: self
+                .list_offset(metadata, topic, partition, ListOffsetsRequest::LATEST)
+                .await?,
+        })
     }
 
     /// One ListOffsets call to the partition's leader.
@@ -192,24 +216,39 @@ pub fn topics_report(metadata: &MetadataResponse) -> String {
     )
 }
 
-/// One row per partition: earliest, latest, and how many messages that is.
+/// One row per partition, in the order given: earliest, latest, and how
+/// many messages that is; or, for a partition that could not be read, its
+/// error in place of those three.
 pub fn offsets_report(topic: &str, offsets: &[PartitionOffsets]) -> String {
     let rows: Vec<Vec<String>> = offsets
         .iter()
         .map(|o| {
-            vec![
-                topic.to_owned(),
-                o.partition.to_string(),
-                o.earliest.to_string(),
-                o.latest.to_string(),
-                (o.latest - o.earliest).to_string(),
-            ]
+            let mut row = vec![topic.to_owned(), o.partition.to_string()];
+            match &o.range {
+                Ok(r) => row.extend([
+                    r.earliest.to_string(),
+                    r.latest.to_string(),
+                    (r.latest - r.earliest).to_string(),
+                ]),
+                Err(e) => row.push(row_error(e)),
+            }
+            row
         })
         .collect();
     table::render(
         &["TOPIC", "PARTITION", "EARLIEST", "LATEST", "MESSAGES"],
         &rows,
     )
+}
+
+/// A partition's error as its row shows it: without the topic and
+/// partition, which the row already names.
+fn row_error(error: &CliError) -> String {
+    match error {
+        CliError::Broker { code, .. } => format!("broker error {} ({code:?})", code.code()),
+        CliError::NoLeader { .. } => "no leader".to_owned(),
+        other => other.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -269,14 +308,59 @@ mod tests {
             "chat",
             &[PartitionOffsets {
                 partition: 0,
-                earliest: 5,
-                latest: 12,
+                range: Ok(OffsetRange {
+                    earliest: 5,
+                    latest: 12,
+                }),
             }],
         );
         assert_eq!(
             report,
             "TOPIC  PARTITION  EARLIEST  LATEST  MESSAGES\n\
              chat   0          5         12      7\n"
+        );
+    }
+
+    #[test]
+    fn offsets_report_shows_errors_in_their_rows() {
+        let ok = |partition, earliest, latest| PartitionOffsets {
+            partition,
+            range: Ok(OffsetRange { earliest, latest }),
+        };
+        let report = offsets_report(
+            "chat",
+            &[
+                ok(0, 0, 3),
+                PartitionOffsets {
+                    partition: 1,
+                    range: Err(CliError::Broker {
+                        code: ErrorCode::Unknown,
+                        context: "ListOffsets chat/1".to_owned(),
+                    }),
+                },
+                PartitionOffsets {
+                    partition: 2,
+                    range: Err(CliError::NoLeader {
+                        topic: "chat".to_owned(),
+                        partition: 2,
+                    }),
+                },
+                PartitionOffsets {
+                    partition: 3,
+                    range: Err(CliError::Timeout),
+                },
+                ok(4, 2, 10),
+            ],
+        );
+        // The errors do not widen the EARLIEST column of the other rows.
+        assert_eq!(
+            report,
+            "TOPIC  PARTITION  EARLIEST  LATEST  MESSAGES\n\
+             chat   0          0         3       3\n\
+             chat   1          broker error -1 (Unknown)\n\
+             chat   2          no leader\n\
+             chat   3          timed out waiting for the broker\n\
+             chat   4          2         10      8\n"
         );
     }
 
