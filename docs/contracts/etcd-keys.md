@@ -1,12 +1,13 @@
-# Contract: etcd Key Layout + Consumer API (proposal)
+# Contract: etcd Key Layout + Consumer API
 
-Status: **draft for M0**, not decided · Owner: Track 2 (Hardik) · Decided by: whole group (T1).
-Once agreed, each choice below becomes a D# in `docs/DECISIONS.md` and is implemented in
-`crates/client` (consumer + group modules) and the broker's registration code.
+Status: **decided (2026-12-09)** · Owner: Track 2 (Hardik) · Decided by: whole group (T1).
+Implements `docs/DECISIONS.md` D7 (§9), D9 (§2), D10 (§1, §2), D11 (§4), D12 (§3),
+D13 (§5–§7) and D14 (§8). Where this file and DECISIONS.md differ, DECISIONS.md wins.
+Built in `crates/client/src/group/` (#15–#17); the broker side of §3 and §4 is Track 1's.
 Builds on `docs/contracts/protocol.md`, `docs/contracts/storage.md` and
 `docs/contracts/client.md`.
 
-Every section gives the **proposed** choice and one **alternative**, with the idea behind it.
+Every section gives the **chosen** option and the **rejected** one, with the idea behind it.
 
 ---
 
@@ -22,7 +23,7 @@ etcd holds the cluster's shared state (P2). Message data never goes through etcd
 | which consumer owns each partition, per group (§6) | wire-protocol group APIs (none; see §8) |
 | committed offsets per group and partition (§7) | |
 
-**Proposed answer to protocol.md open question 3:** consumers use etcd **directly, but
+**Chosen (D10, answers protocol.md open question 3):** consumers use etcd **directly, but
 only for group keys** (§5–§7). Partition leaders still come from the Metadata API, so
 client.md §3 stays true for metadata. The protocol therefore needs no JoinGroup or
 OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
@@ -38,24 +39,22 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 | `/mk/groups/<group>/offsets/<topic>/<p>` | next offset to read | none | the owning consumer (§7) |
 
 - **Root `/mk/`**, so one etcd can be shared with other tools without collisions.
-- **Names** (topic, group, consumer id) use `[A-Za-z0-9._-]` only. They can never contain
-  `/`, so every key splits cleanly.
-- **Answers storage Q6 (topic name charset).** Proposed: topics, groups and a consumer's
-  `client_id` use `[A-Za-z0-9._-]`, **1 to 200 characters** (never empty). Producers may
-  send any `client_id` in the request header; the rule applies only where a name goes
-  into a key or a directory. The limit comes from the storage directory name
+- **Names** never contain `/`, so every key splits cleanly.
+- **Chosen (D9, answers storage Q6):** topic names use **lowercase** `[a-z0-9._-]`;
+  group names and a consumer's `client_id` keep `[A-Za-z0-9._-]`. All are **1 to 200
+  characters** (never empty), and `.` and `..` are rejected. Lowercase topics make
+  `Chat`/`chat` impossible on case-insensitive disks (macOS). Producers may send any
+  `client_id` in the request header; the rule applies only where a name goes into a
+  key or a directory. The limit comes from the storage directory name
   `<topic>-<partition>` (storage.md §2): 200 + `-` + at most 10 digits (`i32`) =
   211 bytes, under ext4's 255-byte `NAME_MAX`. The consumer id (`client_id` + `-` +
-  16 hex digits, §5) is only used in etcd keys, never as a file name. The names
-  `.` and `..` are rejected, matching storage's `validate_topic_name` (#10) and the rule
-  in protocol §11 (#3). Topic names are checked by the broker at CreateTopic (§4);
-  `mk-client` checks every name before it builds a key and returns `InvalidName` (§8).
-  Whether names that differ only in case (`Chat`, `chat`) collide depends on the deploy
-  setup (Docker named volume: case-sensitive; macOS bind mount: usually not), to be
-  settled in Track 3's deploy decision.
-  *Alt:* any UTF-8 name, escaped in etcd keys and in directory names: more freedom for
-  users, but the escaping must be written and tested twice (etcd keys, storage dirs), and
-  `etcdctl` output gets harder to read.
+  16 hex digits, §5) uses the `client_id` charset, may be longer than 200 characters,
+  and is only used in etcd keys, never as a file name. Topic names are checked by the
+  broker at CreateTopic (§4); `mk-client` checks every name before it builds a key
+  (`validate_topic`, `validate_name`) and returns `InvalidName` (§8).
+  *Rejected:* any UTF-8 name, escaped in etcd keys and in directory names: more freedom
+  for users, but the escaping must be written and tested twice (etcd keys, storage dirs),
+  and `etcdctl` output gets harder to read.
 - **Numbers** (`broker_id`, `p`, offsets) are decimal text, not zero-padded, as in
   protocol `i32` / `i64`. etcd returns keys in byte order (`10` before `2`), so code
   **parses the number and sorts numerically**, never trusting etcd's order.
@@ -63,8 +62,8 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
   `/mk/topics/chat2/`.
 - **Values are plain UTF-8 text**, so `etcdctl get --prefix /mk/` is readable during demos
   and debugging.
-- *Alt:* JSON values: room to add fields without a new key, but every reader needs a
-  JSON parser and a schema, and a value change is still a contract change.
+- *Rejected:* JSON values: room to add fields without a new key, but every reader needs
+  a JSON parser and a schema, and a value change is still a contract change.
 
 ## 3. Broker registry
 
@@ -78,9 +77,12 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 - A broker that restarts within one TTL finds its old key still there (held by the old,
   dead lease). It retries registration until that lease expires, which takes at most
   one TTL.
-- **Track 1 requirement (broker side):** the broker keeps the lease alive every TTL/3.
-  If keep-alive fails, it stops serving Produce and Fetch and registers again with a
-  new lease.
+- **Track 1 requirement (broker side, D12):** the broker keeps the lease alive every
+  TTL/3. If keep-alive fails, it **keeps serving** Produce and Fetch, logs a warning and
+  re-registers with a new lease in the background. Partitions are pinned (§4), so no
+  other broker could take over; stopping would only turn an etcd hiccup into downtime.
+  While its key is missing, Metadata reports its partitions at `leader = -1`.
+  *Rejected:* stopping Produce and Fetch until re-registered.
 - **Track 1 requirement (broker side):** on clean shutdown the broker revokes its lease,
   as consumers do (§5). Its key goes at once, so a clean restart registers immediately
   instead of waiting up to one TTL with its partitions at `leader = -1`.
@@ -92,7 +94,7 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
   address: a broker in Compose binds `0.0.0.0:9092`, which no other machine can use, and
   on the Phase 2 laptops (P5) it must be the laptop's LAN IP (Kafka's
   `advertised.listeners`). **Track 1 requirement** (setting); deploy (Track 3) sets it.
-- *Alt:* no lease; the broker rewrites a heartbeat timestamp, and readers treat stale
+- *Rejected:* no lease; the broker rewrites a heartbeat timestamp, and readers treat stale
   timestamps as dead. Works without leases, but every reader needs synced clocks and its
   own timeout rule; the lease puts that rule in one place (etcd).
 
@@ -104,7 +106,7 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 
 - One key per partition. A topic's partition count = number of keys under
   `/mk/topics/<topic>/partitions/`; there is no separate count key.
-  *Alt:* one key per topic (`/mk/topics/<topic>` → list of broker ids): creation is a
+  *Rejected:* one key per topic (`/mk/topics/<topic>` → list of broker ids): creation is a
   single put, but one change rewrites the whole list, and a watch cannot tell which
   partition changed.
 - A topic is created in **one transaction**: it succeeds only if
@@ -115,30 +117,29 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 - Partitions are placed round-robin over the brokers alive at creation time, **starting
   at a random broker** (as Kafka does), so 1-partition topics do not all land on the
   same broker.
-- **Answers storage Q4 (leadership moves without replication).** Proposed: (a)
-  **pinned**. Placement is static after creation: a partition stays on its broker, and is
+- **Chosen (D11, D12, answers storage Q4, leadership moves without replication):**
+  **pinned**. Placement never changes after creation: a partition stays on its broker, and is
   unavailable (`leader = -1`, §3) while that broker is down. No data is lost, offsets
   never jump, and the archiver's history stays complete. Producers and consumers retry
   on error 6 / `leader = -1` within the client's retry budget (client.md §8; Track 3 is
   looking at a time budget, Kafka KIP-91). A broker that leaves for good (e.g. a laptop)
-  keeps its partitions at `leader = -1`; accepted for the demo, to be noted in the D#.
-  No replication (P3).
-  *Alt:* (b) a new broker takes over at the old `high_watermark` stored in etcd. The
+  keeps its partitions at `leader = -1`; accepted for the demo. No replication (P3).
+  *Rejected:* a new broker takes over at the old `high_watermark` stored in etcd. The
   partition stays writable, but it needs a new key (e.g. `/mk/topics/<topic>/hwm/<p>`)
   and something that moves leaders. The stored value is either stale (written on a
   timer: offsets get reused, and committed offsets point at different messages) or costs
   one etcd write per Produce. History left on the old broker is lost to consumers.
-- **Answers protocol Q4 (topic creation).** Proposed: (b) a **CreateTopic API**
-  (`topic:string  partitions:i32` → `error:i16`). The broker that receives it checks
-  the name (§2) and the partition count, places partitions round-robin over live brokers
-  (§3) and runs the creation transaction above. It adds three error codes, with Kafka's
-  numbers, as drafted in protocol §11 (#3): **17** bad topic name, **37** partition count
-  outside 1–128, **36** topic already exists. Only brokers write `/mk/topics/`, and
-  producer-only clients stay etcd-free (client.md §3, §9 below). (a) Auto-create on first produce is rejected:
-  a typo creates a topic, and the partition count is a broker default.
-  *Alt:* (c) `mk` runs the creation transaction against etcd itself: no protocol change,
-  but `mk` then needs `etcd-client` and the key layout, which breaks client.md §3 and the
-  producer-only Cargo feature (§9).
+- **Chosen (D11, answers protocol Q4, topic creation):** a **CreateTopic API**
+  (api_key 19, `topic:string  partitions:i32` → `error:i16`). The broker that receives
+  it checks the name (§2) and the partition count, places partitions round-robin over
+  live brokers (§3) and runs the creation transaction above. Error codes, with Kafka's
+  numbers (protocol §11): **17** bad topic name, **37** partition count outside 1–128,
+  **36** topic already exists. Only brokers write `/mk/topics/`, and producer-only
+  clients stay etcd-free (client.md §3, §9 below). `mk create` sends it.
+  *Rejected:* auto-create on first produce (a typo creates a topic, and the partition
+  count is a broker default); `mk` running the creation transaction against etcd itself
+  (no protocol change, but `mk` then needs `etcd-client` and the key layout, which
+  breaks client.md §3 and the producer-only Cargo feature, §9).
 
 ## 5. Group membership
 
@@ -150,17 +151,23 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
   reused. A restarted consumer is a new member. (§7 relies on this.)
 - On start a consumer grants a lease (TTL **10 s**, keep-alive every TTL/3), then writes
   its member key in a transaction that succeeds only if the key does not exist.
+  Built as `Membership::join` (#15).
 - A crashed consumer's member key, and every owner key on the same lease (§6), disappear
   within one TTL. The rest of the group then rebalances.
 - On clean shutdown the consumer revokes its lease, so the group rebalances at once
   instead of waiting for the TTL.
-- **If keep-alive fails**, the consumer must assume its lease, member key and owner keys
-  are gone: it stops fetching, drops every buffered record, and rejoins with a new lease
-  (a new member, then a rebalance, §6). Otherwise a consumer cut off from etcd keeps
-  delivering records from partitions that already have a new owner; the guarded commit
-  (§7) stops its commits, but not its deliveries.
-- *Alt:* no lease; members write heartbeat timestamps and a sweeper deletes stale ones.
-  Same clock and timeout problems as §3 alt, plus a sweeper process to run.
+- **If keep-alive fails** (a renewal fails, etcd reports the lease gone, or no answer
+  arrives before the lease would expire), `mk-client` **marks the member lost**
+  (`Membership::is_lost`, `lost_signal`), and `rebalance` (§6) then returns `Etcd`. The
+  lease, member key and owner keys must be assumed gone. The **app** stops fetching,
+  drops every buffered record, and rejoins as a new member with a new consumer id and a
+  new lease, then rebalances (`apps/stats` does this, #27). Otherwise a consumer cut off
+  from etcd keeps delivering records from partitions that already have a new owner; the
+  guarded commit (§7) stops its commits, but not its deliveries. Rejoining inside
+  `mk-client` is future work.
+- *Rejected:* no lease; members write heartbeat timestamps and a sweeper deletes stale
+  ones. Same clock and timeout problems as the §3 rejected option, plus a sweeper process
+  to run.
 
 ## 6. Partition ownership (Algorithm 1)
 
@@ -168,17 +175,24 @@ OffsetCommit API (Kafka paper: consumers coordinate through ZooKeeper).
 /mk/groups/<group>/owners/<topic>/<p>  ->  consumer_id   (on the owner's member lease)
 ```
 
-Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2011):
+Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2011)
+(D13). Built as `GroupMember::rebalance` (#16), which returns the owned partitions and
+the watch from step 1.
 
 1. **Read, then watch from the same revision:** C reads `/mk/groups/<G>/members/` and,
    for each subscribed topic, `/mk/topics/<topic>/partitions/` in **one transaction**, so
    both come from one etcd revision R. It then watches all of those prefixes starting at
    R+1 (`WatchOptions::with_start_revision`). A member that joins between the read and
-   the watch is still seen. Any watch event starts a rebalance, which repeats this step.
-   A broker going down does not change the set of partitions, because placement is
+   the watch is still seen. Any watch event starts a rebalance: the caller stops
+   fetching and calls `rebalance` again. A canceled watch (e.g. its start revision was
+   compacted) is an error, and the caller also rebalances. One read is one transaction,
+   so at most **127 subscribed topics** (etcd's default `--max-txn-ops` is 128). A
+   broker going down does not change the set of partitions, because placement is
    static (§4).
-2. **Release:** C stops fetching and deletes its own owner keys. It does **not**
-   commit: only offsets already written by `commit()` (§7, §8) count. Records polled
+2. **Release:** C deletes its own owner keys, each delete guarded by a lease compare, so
+   a key that already has a new owner stays. `rebalance` does **not** commit: only
+   offsets already written by `commit()` (§7) count. The app may call `commit()` itself
+   before calling `rebalance` (`apps/stats` does on a watch event, #27). Records polled
    but not committed are delivered again to the next owner (at-least-once, P3).
 3. **Compute** from the revision-R read (step 1), per subscribed topic T: P_T = T's
    partitions sorted numerically; C_T = the members subscribed to T, sorted by
@@ -189,17 +203,18 @@ Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2
    if the owner key **does not exist**, and then writes it with C's member lease.
 5. **Conflict:** if any claim fails (a peer has not released yet), C releases everything
    it claimed (without committing, as in step 2), waits a random 100–500 ms, and retries
-   from step 2. After 10 failed rounds it **closes first** (releases its owner keys and
-   revokes its lease, as `close` does, §8), then returns `RebalanceFailed`. If it stayed
-   a member, the others would leave its range to it and those partitions would go
-   unread.
-6. **Resume:** C reads the committed offset (§7) of each owned partition and starts
-   fetching.
+   **from step 1**: every round re-reads and watches again, so a member with a stale view
+   catches up (#16 review). After 10 failed rounds it **closes first** (releases its
+   owner keys and revokes its lease, as `close` does, §8), then returns
+   `RebalanceFailed`. If it stayed a member, the others would leave its range to it and
+   those partitions would go unread.
+6. **Resume:** C reads the committed offset (§7) of each owned partition (`None` = never
+   committed, so the reset policy applies, §8) and the caller starts fetching.
 
 - Every member runs the same deterministic computation, so once the member set stops
   changing, all claims succeed. The owner key is on the member's lease, so a crashed
   owner never blocks a partition for longer than one TTL.
-- *Alt:* one group leader, elected through an etcd lease key, computes the whole
+- *Rejected:* one group leader, elected through an etcd lease key, computes the whole
   assignment and writes it. Others only read their share (modern Kafka: the group
   leader assigns). No claim races, but leader election, leader failover and "assignment
   ready" signalling are extra moving parts.
@@ -217,27 +232,38 @@ Rebalance per consumer C in group G, following Algorithm 1 of the Kafka paper (2
   stated in storage.md §3 for Track 2's consumer section). `commit` stores last returned
   offset + 1 (§8).
 - No lease: committed offsets outlive the consumers that wrote them.
-- **Guarded commit:** a commit is a transaction that succeeds only if the owner key
-  `/mk/groups/<G>/owners/<topic>/<p>` is **attached to this consumer's lease** (etcd
-  compare on the key's lease). If it fails, C no longer owns the partition: the commit is
-  dropped, `commit` returns `NotOwner`, and C rebalances.
+- **Guarded commit (D13), built as `GroupMember::commit` (#17):** a commit is a
+  transaction that succeeds only if the owner key `/mk/groups/<G>/owners/<topic>/<p>` is
+  **attached to this consumer's lease** (etcd compare on the key's lease). A missing
+  owner key also fails the compare. If it fails, C no longer owns the partition: nothing
+  is written, `commit` returns `NotOwner`, and the caller rebalances. After a failed
+  rebalance closed the member (§6 step 5), `commit` returns `NotOwner`.
 - **One `commit()` = one transaction** for all partitions it covers: one lease compare
   and one put per partition, so `NotOwner` is all-or-nothing. At most **128 partitions**
-  per commit, etcd's default `--max-txn-ops`.
-  *Alt:* one transaction per partition (or several transactions for more than 128): no
-  size limit, but a commit can then half-succeed, and the caller must work out which
-  partitions were stored.
+  per commit, etcd's default `--max-txn-ops`; etcd rejects more (or a partition given
+  twice) as `Etcd`. An empty commit returns `Ok` without contacting etcd.
+  *Rejected:* one transaction per partition (or several transactions for more than
+  128): no size limit, but a commit can then half-succeed, and the caller must work out
+  which partitions were stored.
 - The lease compare and the per-process consumer id (§5) together stop a stale instance
   from committing over the new owner. That instance's lease is gone, or it is a
   different lease.
 - The lease compare is verified by Arthur in the #12 review (etcd-client 0.21.1,
-  `Compare::lease(key, CompareOp, lease_id)`).
+  `Compare::lease(key, CompareOp, lease_id)`) and by the etcd tests in #17
+  (`crates/client/tests/commit_etcd.rs`).
 - A missing offset key means "never committed": the consumer applies its reset policy (§8).
-- *Alt:* plain put without a guard. At-least-once tolerates it, because the new owner
+- *Rejected:* plain put without a guard. At-least-once tolerates it, because the new owner
   re-reads from wherever the offset ended up. But a slow stale consumer can move the
   offset **backwards** (duplicates) or **forwards** past messages nobody processed (loss).
 
 ## 8. Consumer API (to merge into client.md)
+
+> **Pointer:** decided by D14 (D5, D7 and D8 also apply). This section moves into
+> `client.md` (PLAN §6, Arthur); until then it stays here unchanged, and DECISIONS.md
+> wins where it differs. A later PR replaces it with a link.
+> Implemented on main instead: `group::GroupMember` (join, rebalance, commit(offsets),
+> close); no `Consumer` type or assign-mode library yet (`mk consume` and `mk-stats`
+> each have their own fetch loop). D5 and D8 settle the fetch and reset points.
 
 This section moves into `client.md` with the D# PR (client.md §1 already leaves
 `consumer/` and `group/` to Track 2).
@@ -361,14 +387,15 @@ above, plus:
   `ClientError` is marked **`#[non_exhaustive]`**, so later variants are not a breaking
   change either.
 
-## 9. Open questions
+## 9. Former open questions
 
-1. **`etcd-client` in the shared `mk-client` crate** (shared-crate decision). Group mode
-   needs `etcd-client`, but the CLI, chat TUI and gateway do not (they produce, or read
-   in assign mode, §8).
-   Proposed: a Cargo feature (e.g. `group`) in `mk-client` that gates **only the `group/`
-   module**. The consumer fetch loop (`consumer/`, including assign mode) is in every
-   build, so builds without the feature skip `etcd-client` and can still read.
-   *Alt:* a separate `mk-group` crate that depends on `mk-client`. The split is clean,
-   but it adds one more crate to the workspace (W2), and the consumer then has to use
-   `mk-client`'s shared modules from outside the crate.
+1. **`etcd-client` in the shared `mk-client` crate: decided (D7).** Group mode needs
+   `etcd-client`, but the CLI, chat TUI and gateway do not (they produce, or read in
+   assign mode, §8).
+   **Chosen:** the `group` Cargo feature in `mk-client` gates **only the `group/`
+   module** (with `etcd-client`, `getrandom` and `tracing`); it is off by default. The
+   consumer fetch loop (`consumer/`, including assign mode) is in every build, so builds
+   without the feature skip `etcd-client` and can still read.
+   *Rejected:* a separate `mk-group` crate that depends on `mk-client`. The split is
+   clean, but it adds one more crate to the workspace (W2), and the consumer then has to
+   use `mk-client`'s shared modules from outside the crate.

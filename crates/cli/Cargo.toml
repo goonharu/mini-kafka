@@ -3,4 +3,25 @@ name = "mk"
 version.workspace = true
 edition.workspace = true
 
+# Logic lives in the library so it can be tested; main.rs only wires stdio.
+# The library gets its own name so its docs do not collide with the binary's.
+[lib]
+name = "mk_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mk"
+path = "src/main.rs"
+
 [dependencies]
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+mk-client = { version = "0.1.0", path = "../client" }
+mk-protocol = { version = "0.1.0", path = "../protocol" }
+# `sync`: the channel from the per-partition readers of `mk consume`.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "time", "sync"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "time", "process"] }
