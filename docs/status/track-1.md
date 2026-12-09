@@ -51,6 +51,9 @@ M2 (broker): started on branch `feat/broker-server`
   one per broker, `data_dir/<topic>-<partition>/`, `get`, `get_or_create`, topic-name
   check in `validate_topic_name`, now lowercase `[a-z0-9._-]`, 1-200 chars, not `.`/`..`
   (D9). `main` merged in. Refuses an existing data dir until crash recovery (M3).
+- New-data notifier on branch `feat/storage-notify` (from `feat/storage-segments`):
+  `Log::subscribe()` → `tokio::sync::watch::Receiver<i64>` holding the high watermark,
+  for the broker's long-poll Fetch (§10).
 - M3 follow-ups (noted, not fixed yet):
   - Produce parses every set twice (stamper, then `message_bounds`): once the real
     `assign_offsets` is in, have the stamper return the message bounds.

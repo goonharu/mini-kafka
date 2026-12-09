@@ -710,6 +710,7 @@ dependencies = [
  "bytes",
  "crc32fast",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
