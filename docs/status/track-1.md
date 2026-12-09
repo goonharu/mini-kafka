@@ -1,5 +1,5 @@
 # Track 1: Broker & Storage
-Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-08
+Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-09
 
 Paths: `crates/storage`, `crates/broker`
 
@@ -8,16 +8,13 @@ as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
 M0 (contracts, together): decided and merged (#13, D1-D14)
-M1 (storage): in review (#8 → #9 → #10/#11)
-M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
-`feat/broker-storage` (stacked on #14 and #10/#11)
+M1 (storage): merged (#8, #9, #10, #11)
+M2 (broker): Metadata and CreateTopic merged (#14); Produce, Fetch, ListOffsets and
+storage wiring in review (#19)
 
 ## Done on main
-- nothing yet (scaffold only)
-
-## In progress
-- Storage M1 in review: #8 (contract draft `docs/contracts/storage.md`), #9 (segments,
-  sparse index, `Log`, roll by size), #10 (`LogManager`, D9 topic names), #11 (notifier).
+- Storage M1: #8 (contract draft `docs/contracts/storage.md`), #9 (segments, sparse
+  index, `Log`, roll by size), #10 (`LogManager`, D9 topic names), #11 (notifier).
   - [x] segment files: `{base_offset:020}.log` naming, create/open, append, read by position
   - [x] sparse offset index: 8-byte `.index` entries every `index_interval_bytes`, lookup
   - [x] `Log`: append, read → `ReadSlice`, `LogEnd` snapshot (lock-free readers over a
@@ -29,13 +26,13 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     crash recovery (M3).
   - [x] new-data notifier: `Log::subscribe()` → `tokio::sync::watch::Receiver<i64>`
     holding the high watermark, for the broker's long-poll Fetch (§10).
-- Broker on `feat/broker-server` (#14, from `main`):
+- Broker (#14):
   - [x] settings (flags with env fallbacks) and `data_dir/broker.id` check
   - [x] etcd registration (D12): `/mk/brokers/<id>` on a 10 s lease, create-only, keep-alive
     every TTL/3, keeps serving and recovers in the background, lease revoked on
     SIGTERM/Ctrl-C. etcd tests are `#[ignore]` (need `ETCD_ENDPOINTS`).
   - [x] TCP accept loop on `mk_protocol::frame_codec()` (D1), one task per connection,
-    answers in request order. Draft PR #14.
+    answers in request order.
   - [x] etcd side of Metadata and CreateTopic (D11): live brokers and placements read at
     one revision (leader = placed broker if alive, else -1; missing topics left out);
     CreateTopic checks D9 name (17) and 1-128 partitions (37) before etcd, places
@@ -47,7 +44,9 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     during CreateTopic answers -1. Checked with `mk` from #7 against 3 local brokers:
     `mk create chat --partitions 6` (6 partitions round-robin, 36 on repeat), `mk topics`
     (leader `none` once a broker stops).
-- Storage on `feat/broker-storage`:
+
+## In progress
+- Storage on `feat/broker-storage` (#19):
   - [x] real offsets (D4): `Log::append` calls `mk_protocol::assign_offsets` directly
     and indexes from the byte ranges it returns (one parse per set). The
     `OffsetStamper` seam, `StampError` and `message_bounds` are gone;
@@ -63,7 +62,12 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     the append is rolled back, an error is logged with topic and partition, and every
     later append returns `Io` (broker: -1) until the broker restarts; reads keep working.
     Owner decision 2026-12-08.
-- Broker on `feat/broker-storage`:
+- Broker on `feat/broker-storage` (#19):
+  - [x] #14 review follow-ups: CreateTopic is validated once, in
+    `Cluster::create_topic_with` before any etcd call (dispatch only maps the error);
+    17 and 37 are matched by name and any other `validate` code is answered unchanged
+    (`CreateTopicError::Rejected`), not as 37. The re-registration etcd test waits up
+    to 30 s (flaked once at 8 s).
   - [x] ownership (D11), `partitions.rs`: an open log means "ours" (placement never
     changes), no etcd call; otherwise a D9-invalid name or negative partition is 3 at
     once, else the partition's etcd key decides: missing 3, another broker 6, etcd down
@@ -86,6 +90,10 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
   - [x] End to end with the real binaries (2 brokers, etcd in Docker, `mk` from `main`):
     create, produce with keys, `mk offsets`, fetch, error 6 from the wrong broker, 1 past
     the end, long-poll woken by a produce (~1 s) and timing out (0.5 s).
+  - [x] Compose smoke test with `main` merged in (2026-12-09): `down -v`, `up --build`,
+    `chat` placed round-robin over 3 brokers, 12 keyed messages produced, live `mk
+    consume` got all 12, `stats-1`/`stats-2` split partitions 3-5 / 0-2 and counted 2 +
+    10 with lag 0; no broker warnings.
   - Known limit: a read stops at its segment's end, so right at a roll a fetch can hold
     fewer than `min_bytes` and waits out `max_wait_ms` (rare with 64 MiB segments).
 - M3 follow-ups (noted, not fixed yet):
@@ -96,8 +104,8 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
     when the segment is sealed.
 
 ## Ready for other tracks to use
-- **Broker settings** (on `feat/broker-server`, not merged yet; names are final). Each
-  flag has an env var; a flag wins over its env var.
+- **Broker settings** (on `main`; names are final). Each flag has an env var; a flag
+  wins over its env var.
 
   | Env var | Flag | Default | Notes |
   |---|---|---|---|
@@ -112,16 +120,15 @@ M2 (broker): Metadata and CreateTopic in review (#14); storage wiring on
   Until log reopen (PLAN §5 stretch 2), a restarted broker needs a fresh data dir.
 - **Build note:** `etcd-client` needs `protoc` at build time. macOS: `brew install
   protobuf`; Docker build stage (Debian): `apt-get install -y protobuf-compiler`.
-- **Broker answers Metadata and CreateTopic** (on #14, not merged yet), and **Produce,
-  Fetch and ListOffsets** (on `feat/broker-storage`, not pushed yet): errors 1, 2, 3, 6,
-  10 and -1 as above; clients refresh metadata on 3 and 6. Long-poll Fetch holds its
-  connection for up to `max_wait_ms` (D5: one fetch connection per partition).
+- **Broker answers Metadata and CreateTopic** (on `main`), and **Produce, Fetch and
+  ListOffsets** (#19, not merged yet): errors 1, 2, 3, 6, 10 and -1 as above; clients
+  refresh metadata on 3 and 6. Long-poll Fetch holds its connection for up to
+  `max_wait_ms` (D5: one fetch connection per partition).
 - **Shutdown:** the broker revokes its lease on SIGTERM (`docker stop`) or Ctrl-C, so its
   key goes at once; a killed broker's key goes within 10 s.
 
 ## Blocked on / needs from others
-- #8-#11 and #14 merged on `main` (Hardik). `feat/broker-storage` is stacked on them
-  until then.
+- #19 review and merge (Hardik).
 
 ## Contract change requests
 - storage.md §11 (draft): `LogManager::open` takes `data_dir` as its own argument
