@@ -1,5 +1,5 @@
 # Track 1: Broker & Storage
-Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-05
+Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-06
 
 Paths: `crates/storage`, `crates/broker`
 
@@ -8,6 +8,7 @@ as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
 M0 (contracts, together): in progress
+M1 (segment files + offset index): built early against the storage draft, in review
 
 ## Done on main
 - nothing yet (scaffold only)
@@ -16,6 +17,22 @@ M0 (contracts, together): in progress
 - Storage contract draft `docs/contracts/storage.md` on branch `docs/storage`: answers
   protocol.md open questions 1 (logical offsets), 2 (stored format = wire format) and,
   from the storage side, 6 (at least one whole message). Not yet reviewed by the group.
+- M1 on branch `feat/storage-segments` (based on `docs/storage`), built against the
+  draft before M0 is decided:
+  - [x] segment files: `{base_offset:020}.log` naming, create/open, append, read by position
+  - [x] sparse offset index: 8-byte `.index` entries every `index_interval_bytes`, lookup
+  - [x] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
+    (lock-free readers over a pre-allocated index buffer)
+  - [x] segment roll by size (sealed segment fsynced at roll; `segment_ms` roll is M3)
+  - M1 complete on the branch; not yet reviewed or merged.
+- M3 follow-ups (noted, not fixed yet):
+  - Produce parses every set twice (stamper, then `message_bounds`): once the real
+    `assign_offsets` is in, have the stamper return the message bounds.
+  - `find_message` does one 12-byte `pread` per message while scanning: read the whole
+    scan window (index entry → target, ~`index_interval_bytes`) in one `pread`.
+  - A sealed segment keeps its full pre-allocated index buffer (`segment_bytes /
+    index_interval_bytes + 1` slots, 128 KiB by default): shrink it to the used length
+    when the segment is sealed.
 
 ## Ready for other tracks to use
 - nothing yet
@@ -25,6 +42,9 @@ M0 (contracts, together): in progress
 - Group answers to storage.md open questions, in particular: durability policy (Q1),
   `mk-storage` depending on `mk-protocol` for `assign_offsets` (Q2, Track 3), and what
   happens to a partition's log when its leader moves (Q4, Track 2 / etcd keys)
+- `mk_protocol::assign_offsets` (Track 3, PR #4, not merged). Until it merges, `Log`
+  takes an `OffsetStamper` and tests use a stand-in with the same checks; swap in the
+  real one once #4 is on main.
 
 ## Contract change requests
 - none

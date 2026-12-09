@@ -621,6 +621,11 @@ dependencies = [
 [[package]]
 name = "mk-storage"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crc32fast",
+ "tempfile",
+]
 
 [[package]]
 name = "multimap"
