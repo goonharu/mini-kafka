@@ -24,8 +24,9 @@ pub use error::CliError;
 /// results to `out` and diagnostics to `err`.
 ///
 /// Returns `Ok(true)` if everything succeeded, `Ok(false)` if the command
-/// finished but some part failed (some records, or a missing topic), and
-/// `Err` if it could not run at all.
+/// finished but some part failed (some records, a missing topic, or a
+/// partition whose offsets could not be read), and `Err` if it could not
+/// run at all.
 pub async fn run(
     cli: Cli,
     input: impl AsyncBufRead + Unpin,
@@ -85,7 +86,7 @@ pub async fn run(
             let admin = admin::Admin::new(cli.bootstrap, cli.client_id, timeout);
             let offsets = admin.offsets(&args.topic, args.partition).await?;
             write!(out, "{}", admin::offsets_report(&args.topic, &offsets))?;
-            Ok(true)
+            Ok(offsets.iter().all(|o| o.range.is_ok()))
         }
         Command::Consume(args) => {
             let admin = admin::Admin::new(cli.bootstrap, cli.client_id.clone(), timeout);
