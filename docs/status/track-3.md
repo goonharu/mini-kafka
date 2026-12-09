@@ -19,8 +19,9 @@ M1 protocol codec and producer, M2 `mk` CLI with `mk consume`, M3 Docker Compose
   `FetchResponse::encode_frame_prefix` (sendfile path) and `CreateTopicRequest::validate`.
   Magic 1 (D2), lowercase-only topic names (D9), unknown versions close the connection
   and Metadata leaves out missing topics (D1).
-- client contract draft, producer half (`docs/contracts/client.md`, #5). On Wednesday
-  Track 2's consumer API moves in from `etcd-keys.md` §8 and it moves to decided.
+- client contract (`docs/contracts/client.md`, #5): on main still the producer-half
+  draft. Moved to decided on branch `docs/client-decided`, in review (PLAN §6), with
+  Track 2's group API (#16, #17) and the consumer API from `etcd-keys.md` §8.
 - producer in `crates/client/src/producer/` (#6): batching, key-hash partitioning (CRC32
   mod partition count, D7), at-least-once retries, `max_message_bytes` (D6).
 - shared client files (#6, D7): `conn.rs` (`Connection`), `metadata.rs` (`Cluster`, with

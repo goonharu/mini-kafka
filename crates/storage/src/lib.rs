@@ -4,9 +4,12 @@
 //! Unix-only: positional file I/O comes from `std::os::unix::fs::FileExt`
 //! (Linux containers and macOS laptops, P5).
 //!
-//! Public API so far (§11): [`Log`] with [`Log::append`] and [`Log::read`],
-//! [`ReadSlice`], [`AppendInfo`], [`LogConfig`] and [`StorageError`].
-//! `LogManager`, retention, recovery and the new-data notifier come later.
+//! Public API so far (§11): [`LogManager`] (one per broker) handing out a
+//! [`Log`] per topic-partition, with [`Log::append`] and [`Log::read`];
+//! [`ReadSlice`], [`AppendInfo`], [`LogConfig`], [`StorageError`] and
+//! [`validate_topic_name`], plus the new-data notifier [`Log::subscribe`].
+//! `Log::append` validates and stamps offsets with
+//! `mk_protocol::assign_offsets` (D4). Retention and recovery come later.
 
 mod config;
 mod error;
@@ -19,6 +22,8 @@ mod error;
 )]
 mod index;
 mod log;
+mod log_manager;
+mod recover;
 #[cfg_attr(
     not(test),
     expect(
@@ -27,9 +32,10 @@ mod log;
     )
 )]
 mod segment;
-mod stamp;
+#[cfg(test)]
+mod testing;
 
 pub use config::LogConfig;
-pub use error::{Result, StampError, StorageError};
+pub use error::{Result, StorageError};
 pub use log::{AppendInfo, Log, ReadSlice};
-pub use stamp::OffsetStamper;
+pub use log_manager::{LogManager, MAX_TOPIC_NAME_LEN, validate_topic_name};

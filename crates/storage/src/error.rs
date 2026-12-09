@@ -4,11 +4,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
-/// Boxed error from the offset stamper (see [`crate::OffsetStamper`]).
-///
-/// Becomes `mk_protocol::DecodeError` once the protocol codec is merged and
-/// the real `assign_offsets` replaces the stamper seam.
-pub type StampError = Box<dyn Error + Send + Sync>;
+use mk_protocol::DecodeError;
 
 /// Everything a storage call can fail with.
 #[derive(Debug)]
@@ -22,9 +18,10 @@ pub enum StorageError {
         /// The high watermark (next offset to be written).
         end: i64,
     },
-    /// A produced message set failed validation (CRC, `size`, `magic`, or a
-    /// partial message).
-    CorruptMessage(StampError),
+    /// A produced message set failed `mk_protocol::assign_offsets` (CRC,
+    /// `size`, `magic`, `attributes`, or a partial message). Nothing was
+    /// appended.
+    CorruptMessage(DecodeError),
     /// One message is larger than `max_message_bytes`.
     MessageTooLarge {
         /// The message's size including its 12-byte header.
@@ -34,6 +31,9 @@ pub enum StorageError {
     },
     /// The log configuration is unusable.
     InvalidConfig(String),
+    /// A topic name or partition number that cannot be a partition directory
+    /// (`<topic>-<partition>`, §2).
+    InvalidName(String),
     /// The partition directory already holds segments; reopening them needs
     /// crash recovery (§9), which arrives in milestone M3.
     RecoveryNotSupported(String),
@@ -49,6 +49,7 @@ impl StorageError {
             StorageError::CorruptMessage(_) => 2,
             StorageError::MessageTooLarge { .. } => 10,
             StorageError::InvalidConfig(_)
+            | StorageError::InvalidName(_)
             | StorageError::RecoveryNotSupported(_)
             | StorageError::Io(_) => -1,
         }
@@ -68,6 +69,7 @@ impl fmt::Display for StorageError {
                 write!(f, "message of {size} bytes exceeds max {max}")
             }
             StorageError::InvalidConfig(msg) => write!(f, "invalid log config: {msg}"),
+            StorageError::InvalidName(msg) => write!(f, "invalid name: {msg}"),
             StorageError::RecoveryNotSupported(msg) => {
                 write!(f, "existing log needs recovery (not built yet): {msg}")
             }
@@ -79,7 +81,7 @@ impl fmt::Display for StorageError {
 impl Error for StorageError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            StorageError::CorruptMessage(e) => Some(e.as_ref()),
+            StorageError::CorruptMessage(e) => Some(e),
             StorageError::Io(e) => Some(e),
             _ => None,
         }
@@ -110,9 +112,16 @@ mod tests {
                 },
                 1,
             ),
-            (StorageError::CorruptMessage("bad crc".into()), 2),
+            (
+                StorageError::CorruptMessage(DecodeError::CrcMismatch {
+                    stored: 1,
+                    computed: 2,
+                }),
+                2,
+            ),
             (StorageError::MessageTooLarge { size: 2, max: 1 }, 10),
             (StorageError::InvalidConfig("x".into()), -1),
+            (StorageError::InvalidName("x".into()), -1),
             (StorageError::RecoveryNotSupported("x".into()), -1),
             (StorageError::Io(io::Error::other("disk")), -1),
         ];

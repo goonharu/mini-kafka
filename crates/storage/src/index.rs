@@ -364,15 +364,16 @@ impl OffsetIndex {
     }
 
     /// Undoes every `on_append` since `mark`: drops the entries added since
-    /// and truncates the file to match (best effort; a failed truncate only
-    /// leaves bytes the next entry overwrites).
+    /// and truncates the file to match. The in-memory state is restored even
+    /// if the truncate fails (it only leaves bytes the next entry
+    /// overwrites); its result is returned for callers that must report it.
     ///
     /// Slots past the restored `len` were never published, so reusing them is
     /// invisible to readers.
-    pub fn rollback(&mut self, mark: IndexMark) {
+    pub fn rollback(&mut self, mark: IndexMark) -> io::Result<()> {
         self.len = mark.len;
         self.bytes_since_entry = mark.bytes_since_entry;
-        let _ = self.file.set_len((mark.len * ENTRY_SIZE) as u64);
+        self.file.set_len((mark.len * ENTRY_SIZE) as u64)
     }
 
     /// Where to start scanning for `target`; see [`IndexView::lookup`].
@@ -508,7 +509,7 @@ mod tests {
         feed(&mut index, 0, 2, 100); // entry at 1
         let mark = index.mark();
         index.on_append(2, 200, 100).unwrap(); // entry at 2
-        index.rollback(mark);
+        index.rollback(mark).unwrap();
         assert_eq!(pairs(&index.entries()), [(1, 100)]);
         let file_len = std::fs::metadata(index.path()).unwrap().len();
         assert_eq!(file_len, ENTRY_SIZE as u64);
