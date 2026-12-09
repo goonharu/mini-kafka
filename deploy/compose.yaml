@@ -100,10 +100,13 @@ services:
   stats-2: *stats
 
   # The CLI, for `docker compose run --rm mk <command>`. Not started by `up`.
+  # `init: true` runs Docker's small init as PID 1, so Ctrl-C reaches `mk`: as
+  # PID 1 itself, `mk` would ignore SIGINT and keep running after Ctrl-C.
   mk:
     image: mini-kafka:dev
     pull_policy: never
     profiles: [tools]
+    init: true
     environment:
       MK_BOOTSTRAP: broker-1:9092,broker-2:9092,broker-3:9092
     entrypoint: ["mk"]
@@ -114,6 +117,7 @@ services:
     image: mini-kafka:dev
     pull_policy: never
     profiles: [tools]
+    init: true # same as `mk`: signals reach `mk-chat`, not PID 1
     environment:
       MK_BOOTSTRAP: broker-1:9092,broker-2:9092,broker-3:9092
     stdin_open: true
