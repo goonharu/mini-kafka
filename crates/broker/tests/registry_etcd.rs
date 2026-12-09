@@ -139,7 +139,9 @@ async fn re_registers_after_losing_the_lease() {
     client.lease_revoke(first).await.unwrap();
     assert_eq!(value(&mut client, &key).await, None);
 
-    let deadline = Instant::now() + Duration::from_secs(8);
+    // Usually back within a second; the long deadline only matters on a slow
+    // or loaded etcd (8 s flaked once), since the loop ends at the first hit.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some((addr, lease)) = value(&mut client, &key).await {
             assert_eq!(addr, "broker3:9092");
