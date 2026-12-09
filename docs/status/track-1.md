@@ -1,5 +1,5 @@
 # Track 1: Broker & Storage
-Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-06
+Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-07
 
 Paths: `crates/storage`, `crates/broker`
 
@@ -7,7 +7,7 @@ Only this track's owner (or their agent) edits this file. Update it in the same 
 as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
-M0 (contracts, together): in progress
+M0 (contracts, together): decided and merged (#13, D1-D14)
 M1 (segment files + offset index): built early against the storage draft, in review
 
 ## Done on main
@@ -24,7 +24,12 @@ M1 (segment files + offset index): built early against the storage draft, in rev
   - [x] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
     (lock-free readers over a pre-allocated index buffer)
   - [x] segment roll by size (sealed segment fsynced at roll; `segment_ms` roll is M3)
-  - M1 complete on the branch; not yet reviewed or merged.
+  - M1 complete on the branch; draft PR #9 into `docs/storage` (not to merge before M0
+    and #8).
+- `LogManager` on branch `feat/storage-log-manager` (stacked on `feat/storage-segments`):
+  one per broker, `data_dir/<topic>-<partition>/`, `get`, `get_or_create`, topic-name
+  check in `validate_topic_name`, now lowercase `[a-z0-9._-]`, 1-200 chars, not `.`/`..`
+  (D9). `main` merged in. Refuses an existing data dir until crash recovery (M3).
 - M3 follow-ups (noted, not fixed yet):
   - Produce parses every set twice (stamper, then `message_bounds`): once the real
     `assign_offsets` is in, have the stamper return the message bounds.
@@ -47,4 +52,7 @@ M1 (segment files + offset index): built early against the storage draft, in rev
   real one once #4 is on main.
 
 ## Contract change requests
-- none
+- storage.md §11 (draft): `LogManager::open` takes `data_dir` as its own argument
+  (`open(data_dir, config, stamper)`), not inside `LogConfig`. Owner decision
+  2026-12-06. Update §11 (and drop `data_dir` from the §12 per-log table) when the
+  contract goes from draft to decided after M0.
