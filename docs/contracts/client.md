@@ -267,8 +267,11 @@ What exists instead:
 - **Group mode:** apps use `group::GroupMember` directly (section 12) and run their own
   fetch loop. `apps/stats` (#27) does: one reader per owned partition, commit on a
   timer and before each rebalance.
-- **Assign mode:** `mk_cli::consume::PartitionReader`, used by `mk consume` and the
-  chat app (one partition, one connection, long-poll).
+- **Assign mode:** `PartitionReader` reads one partition on its own connection with
+  long-poll Fetch. It lives in the CLI crate for now (`crates/cli/src/consume.rs`,
+  public as `mk_cli::consume::PartitionReader`): `mk consume` runs one per partition,
+  and the chat app (#25) runs one for its room's partition. Moving it into `mk-client`
+  is future work.
 
 Both fetch loops follow the partial-tail, CRC and reset rules below. Moving them into
 one `Consumer` in `mk-client` is the follow-up after the deadline.
