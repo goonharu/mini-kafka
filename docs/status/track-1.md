@@ -1,5 +1,5 @@
 # Track 1: Broker & Storage
-Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-08
+Owner: Aung Htin Kyaw · Reviewer: Hardik Vijay · Updated: 2026-12-09
 
 Paths: `crates/storage`, `crates/broker`
 
@@ -8,20 +8,31 @@ as the code it describes. Format: docs/AGENTS.md, section 8.
 
 ## Stage
 M0 (contracts, together): decided and merged (#13, D1-D14)
-M1 (storage): in review (#8 → #9 → #10/#11)
-M2 (broker): started on branch `feat/broker-server`
+M1 (storage): merged (#8, #9, #10, #11)
+M2 (broker): Metadata and CreateTopic merged (#14); Produce, Fetch, ListOffsets and
+storage wiring in review (#19)
 
 ## Done on main
-- nothing yet (scaffold only)
-
-## In progress
-- Broker on `feat/broker-server` (from `main`):
+- Storage M1: #8 (contract draft `docs/contracts/storage.md`), #9 (segments, sparse
+  index, `Log`, roll by size), #10 (`LogManager`, D9 topic names), #11 (notifier).
+  - [x] segment files: `{base_offset:020}.log` naming, create/open, append, read by position
+  - [x] sparse offset index: 8-byte `.index` entries every `index_interval_bytes`, lookup
+  - [x] `Log`: append, read → `ReadSlice`, `LogEnd` snapshot (lock-free readers over a
+    pre-allocated index buffer)
+  - [x] segment roll by size (sealed segment fsynced at roll; `segment_ms` roll is M3)
+  - [x] `LogManager`: one per broker, `data_dir/<topic>-<partition>/`, `get`,
+    `get_or_create`, topic-name check in `validate_topic_name`, lowercase
+    `[a-z0-9._-]`, 1-200 chars, not `.`/`..` (D9). Refuses an existing data dir until
+    crash recovery (M3).
+  - [x] new-data notifier: `Log::subscribe()` → `tokio::sync::watch::Receiver<i64>`
+    holding the high watermark, for the broker's long-poll Fetch (§10).
+- Broker (#14):
   - [x] settings (flags with env fallbacks) and `data_dir/broker.id` check
   - [x] etcd registration (D12): `/mk/brokers/<id>` on a 10 s lease, create-only, keep-alive
     every TTL/3, keeps serving and recovers in the background, lease revoked on
     SIGTERM/Ctrl-C. etcd tests are `#[ignore]` (need `ETCD_ENDPOINTS`).
   - [x] TCP accept loop on `mk_protocol::frame_codec()` (D1), one task per connection,
-    answers in request order. Draft PR #14.
+    answers in request order.
   - [x] etcd side of Metadata and CreateTopic (D11): live brokers and placements read at
     one revision (leader = placed broker if alive, else -1; missing topics left out);
     CreateTopic checks D9 name (17) and 1-128 partitions (37) before etcd, places
@@ -33,30 +44,59 @@ M2 (broker): started on branch `feat/broker-server`
     during CreateTopic answers -1. Checked with `mk` from #7 against 3 local brokers:
     `mk create chat --partitions 6` (6 partitions round-robin, 36 on repeat), `mk topics`
     (leader `none` once a broker stops).
-  - [ ] **Produce, Fetch, ListOffsets answer error -1 (UNKNOWN)** for now (TODO in
-    `dispatch.rs`), until storage (#9/#10/#11) is on `main`.
-- Storage contract draft `docs/contracts/storage.md` on branch `docs/storage`: answers
-  protocol.md open questions 1 (logical offsets), 2 (stored format = wire format) and,
-  from the storage side, 6 (at least one whole message). Not yet reviewed by the group.
-- M1 on branch `feat/storage-segments` (based on `docs/storage`), built against the
-  draft before M0 is decided:
-  - [x] segment files: `{base_offset:020}.log` naming, create/open, append, read by position
-  - [x] sparse offset index: 8-byte `.index` entries every `index_interval_bytes`, lookup
-  - [x] `Log`: append (offset-stamping seam), read → `ReadSlice`, `LogEnd` snapshot
-    (lock-free readers over a pre-allocated index buffer)
-  - [x] segment roll by size (sealed segment fsynced at roll; `segment_ms` roll is M3)
-  - M1 complete on the branch; draft PR #9 into `docs/storage` (not to merge before M0
-    and #8).
-- `LogManager` on branch `feat/storage-log-manager` (stacked on `feat/storage-segments`):
-  one per broker, `data_dir/<topic>-<partition>/`, `get`, `get_or_create`, topic-name
-  check in `validate_topic_name`, now lowercase `[a-z0-9._-]`, 1-200 chars, not `.`/`..`
-  (D9). `main` merged in. Refuses an existing data dir until crash recovery (M3).
-- New-data notifier on branch `feat/storage-notify` (from `feat/storage-segments`):
-  `Log::subscribe()` → `tokio::sync::watch::Receiver<i64>` holding the high watermark,
-  for the broker's long-poll Fetch (§10).
+
+## In progress
+- Storage on `feat/broker-storage` (#19):
+  - [x] real offsets (D4): `Log::append` calls `mk_protocol::assign_offsets` directly
+    and indexes from the byte ranges it returns (one parse per set). The
+    `OffsetStamper` seam, `StampError` and `message_bounds` are gone;
+    `StorageError::CorruptMessage` holds `mk_protocol::DecodeError` (error code 2).
+    `LogManager::open(data_dir, config)` and `Log::create(dir, config)`. Test messages
+    are built with `mk-protocol` (MAGIC = 1); reject tests use a bad CRC, magic 0 and a
+    partial tail.
+  - [x] durability (D8): `Log::append` writes the set, fsyncs the segment (`sync_data`),
+    then publishes the high watermark and notifies, so a visible (and acked) message is
+    on disk. After new `.log`/`.index` files the partition directory is fsynced, and at
+    log creation also `data_dir` (for the new partition directory). No per-append index
+    fsync (rebuildable, fsynced at roll). **A failed fsync fails the partition's log**:
+    the append is rolled back, an error is logged with topic and partition, and every
+    later append returns `Io` (broker: -1) until the broker restarts; reads keep working.
+    Owner decision 2026-12-08.
+- Broker on `feat/broker-storage` (#19):
+  - [x] #14 review follow-ups: CreateTopic is validated once, in
+    `Cluster::create_topic_with` before any etcd call (dispatch only maps the error);
+    17 and 37 are matched by name and any other `validate` code is answered unchanged
+    (`CreateTopicError::Rejected`), not as 37. The re-registration etcd test waits up
+    to 30 s (flaked once at 8 s).
+  - [x] ownership (D11), `partitions.rs`: an open log means "ours" (placement never
+    changes), no etcd call; otherwise a D9-invalid name or negative partition is 3 at
+    once, else the partition's etcd key decides: missing 3, another broker 6, etcd down
+    -1, ours → `get_or_create` on the blocking pool. Race-safe: concurrent first
+    requests get one `Log`, created once (tested, also through etcd).
+  - [x] **Produce**: append (stamp, write, fsync, publish) on the blocking pool, awaited
+    before answering, so the answer follows the fsync and each connection's answers stay
+    in request order. Corrupt set 2 with nothing appended, message over 1 MiB 10,
+    storage failure -1, empty set 0 with `base_offset` = high watermark. The broker
+    opens `LogManager` on `data_dir` at startup (refuses old partition logs until log
+    reopen).
+  - [x] **Fetch** (D5): negative `max_bytes` closes the connection (warn log); negative
+    `max_wait_ms`/`min_bytes` count as 0. Reads from `offset` (cut at `max_bytes`, at
+    least one whole message, capped at 16 MiB minus 18 so the answer fits one frame) and
+    long-polls on `Log::subscribe()` until the read holds `min_bytes` (capped at what a
+    read can return) or `max_wait_ms` passes, then answers with what is there.
+    `offset == high watermark` long-polls; only `< log start` or `> high watermark` is
+    1, with the high watermark. Reads copy with `pread` (sendfile is stretch).
+  - [x] **ListOffsets**: `-2` log start, `-1` high watermark, other `time` -1.
+  - [x] End to end with the real binaries (2 brokers, etcd in Docker, `mk` from `main`):
+    create, produce with keys, `mk offsets`, fetch, error 6 from the wrong broker, 1 past
+    the end, long-poll woken by a produce (~1 s) and timing out (0.5 s).
+  - [x] Compose smoke test with `main` merged in (2026-12-09): `down -v`, `up --build`,
+    `chat` placed round-robin over 3 brokers, 12 keyed messages produced, live `mk
+    consume` got all 12, `stats-1`/`stats-2` split partitions 3-5 / 0-2 and counted 2 +
+    10 with lag 0; no broker warnings.
+  - Known limit: a read stops at its segment's end, so right at a roll a fetch can hold
+    fewer than `min_bytes` and waits out `max_wait_ms` (rare with 64 MiB segments).
 - M3 follow-ups (noted, not fixed yet):
-  - Produce parses every set twice (stamper, then `message_bounds`): once the real
-    `assign_offsets` is in, have the stamper return the message bounds.
   - `find_message` does one 12-byte `pread` per message while scanning: read the whole
     scan window (index entry → target, ~`index_interval_bytes`) in one `pread`.
   - A sealed segment keeps its full pre-allocated index buffer (`segment_bytes /
@@ -64,8 +104,8 @@ M2 (broker): started on branch `feat/broker-server`
     when the segment is sealed.
 
 ## Ready for other tracks to use
-- **Broker settings** (on `feat/broker-server`, not merged yet; names are final). Each
-  flag has an env var; a flag wins over its env var.
+- **Broker settings** (on `main`; names are final). Each flag has an env var; a flag
+  wins over its env var.
 
   | Env var | Flag | Default | Notes |
   |---|---|---|---|
@@ -80,16 +120,18 @@ M2 (broker): started on branch `feat/broker-server`
   Until log reopen (PLAN §5 stretch 2), a restarted broker needs a fresh data dir.
 - **Build note:** `etcd-client` needs `protoc` at build time. macOS: `brew install
   protobuf`; Docker build stage (Debian): `apt-get install -y protobuf-compiler`.
-- **Broker answers Metadata and CreateTopic** (on #14, not merged yet). Produce, Fetch
-  and ListOffsets answer -1 until storage is wired in.
+- **Broker answers Metadata and CreateTopic** (on `main`), and **Produce, Fetch and
+  ListOffsets** (#19, not merged yet): errors 1, 2, 3, 6, 10 and -1 as above; clients
+  refresh metadata on 3 and 6. Long-poll Fetch holds its connection for up to
+  `max_wait_ms` (D5: one fetch connection per partition).
 - **Shutdown:** the broker revokes its lease on SIGTERM (`docker stop`) or Ctrl-C, so its
   key goes at once; a killed broker's key goes within 10 s.
 
 ## Blocked on / needs from others
-- `mk-storage` (#9/#10/#11, Hardik merging) for Produce, Fetch and ListOffsets.
+- #19 review and merge (Hardik).
 
 ## Contract change requests
 - storage.md §11 (draft): `LogManager::open` takes `data_dir` as its own argument
-  (`open(data_dir, config, stamper)`), not inside `LogConfig`. Owner decision
-  2026-12-06. Update §11 (and drop `data_dir` from the §12 per-log table) when the
+  and no stamper (`open(data_dir, config)`), not inside `LogConfig`; `Log::append`
+  calls `assign_offsets` itself (D4). Owner decisions 2026-12-06 and 2026-12-08. Update §11 (and drop `data_dir` from the §12 per-log table) when the
   contract goes from draft to decided after M0.

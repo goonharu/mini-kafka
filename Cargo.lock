@@ -650,6 +650,7 @@ dependencies = [
  "etcd-client",
  "futures",
  "mk-protocol",
+ "mk-storage",
  "tempfile",
  "thiserror",
  "tokio",
@@ -709,8 +710,10 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "crc32fast",
+ "mk-protocol",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

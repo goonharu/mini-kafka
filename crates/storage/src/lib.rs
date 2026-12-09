@@ -7,8 +7,9 @@
 //! Public API so far (§11): [`LogManager`] (one per broker) handing out a
 //! [`Log`] per topic-partition, with [`Log::append`] and [`Log::read`];
 //! [`ReadSlice`], [`AppendInfo`], [`LogConfig`], [`StorageError`] and
-//! [`validate_topic_name`]. Retention, recovery and the new-data notifier
-//! come later.
+//! [`validate_topic_name`], plus the new-data notifier [`Log::subscribe`].
+//! `Log::append` validates and stamps offsets with
+//! `mk_protocol::assign_offsets` (D4). Retention and recovery come later.
 
 mod config;
 mod error;
@@ -30,10 +31,10 @@ mod log_manager;
     )
 )]
 mod segment;
-mod stamp;
+#[cfg(test)]
+mod testing;
 
 pub use config::LogConfig;
-pub use error::{Result, StampError, StorageError};
+pub use error::{Result, StorageError};
 pub use log::{AppendInfo, Log, ReadSlice};
 pub use log_manager::{LogManager, MAX_TOPIC_NAME_LEN, validate_topic_name};
-pub use stamp::OffsetStamper;

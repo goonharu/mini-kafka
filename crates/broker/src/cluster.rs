@@ -30,6 +30,10 @@ pub enum CreateTopicError {
     /// The partition count is outside 1 to 128 (error 37).
     #[error("invalid partition count {0}: must be 1 to {max}", max = CreateTopicRequest::MAX_PARTITIONS)]
     InvalidPartitions(i32),
+    /// [`CreateTopicRequest::validate`] rejected the request with a code
+    /// other than 17 or 37; that code is answered unchanged.
+    #[error("create topic rejected: {0:?}")]
+    Rejected(ErrorCode),
     /// The topic exists already (error 36).
     #[error("topic {0:?} already exists")]
     AlreadyExists(String),
@@ -47,6 +51,7 @@ impl CreateTopicError {
         match self {
             CreateTopicError::InvalidTopic(_) => ErrorCode::InvalidTopicException,
             CreateTopicError::InvalidPartitions(_) => ErrorCode::InvalidPartitions,
+            CreateTopicError::Rejected(code) => *code,
             CreateTopicError::AlreadyExists(_) => ErrorCode::TopicAlreadyExists,
             CreateTopicError::NoLiveBrokers | CreateTopicError::Etcd(_) => ErrorCode::Unknown,
         }
@@ -176,6 +181,26 @@ impl Cluster {
         format!("{}{partition}", self.partitions_prefix(topic))
     }
 
+    /// The broker `topic`/`partition` is placed on (D11), or `None` if that
+    /// partition does not exist. A malformed value counts as missing (and is
+    /// logged), like Metadata skips malformed keys.
+    pub async fn placement(
+        &self,
+        topic: &str,
+        partition: i32,
+    ) -> Result<Option<i32>, etcd_client::Error> {
+        let key = self.partition_key(topic, partition);
+        let resp = self.client.clone().get(key.as_str(), None).await?;
+        let Some(kv) = resp.kvs().first() else {
+            return Ok(None);
+        };
+        let broker = kv.value_str().ok().and_then(|v| parse_id(v.trim()));
+        if broker.is_none() {
+            tracing::warn!(%key, "malformed partition placement, treating as missing");
+        }
+        Ok(broker)
+    }
+
     /// Reads live brokers and topic placements at one revision and builds a
     /// Metadata answer. `topics` empty means all topics; requested topics
     /// that do not exist are left out (D1).
@@ -288,7 +313,10 @@ impl Cluster {
             Err(ErrorCode::InvalidTopicException) => {
                 return Err(CreateTopicError::InvalidTopic(request.topic));
             }
-            Err(_) => return Err(CreateTopicError::InvalidPartitions(partitions)),
+            Err(ErrorCode::InvalidPartitions) => {
+                return Err(CreateTopicError::InvalidPartitions(partitions));
+            }
+            Err(code) => return Err(CreateTopicError::Rejected(code)),
         }
         let mut client = self.client.clone();
         let brokers = client
@@ -387,5 +415,6 @@ mod tests {
         assert_eq!(code(CreateTopicError::InvalidPartitions(0)), 37);
         assert_eq!(code(CreateTopicError::AlreadyExists("x".into())), 36);
         assert_eq!(code(CreateTopicError::NoLiveBrokers), -1);
+        assert_eq!(code(CreateTopicError::Rejected(ErrorCode::Unknown)), -1);
     }
 }
