@@ -72,6 +72,9 @@ pub struct LogManager {
     data_dir: PathBuf,
     config: LogConfig,
     logs: RwLock<HashMap<(String, i32), Arc<Log>>>,
+    /// Partitions whose log failed to reopen at `open`, with the reason.
+    /// Fixed after `open`: they stay failed until the broker restarts.
+    failed: HashMap<(String, i32), String>,
 }
 
 impl std::fmt::Debug for LogManager {
@@ -81,37 +84,73 @@ impl std::fmt::Debug for LogManager {
             .field("data_dir", &self.data_dir)
             .field("config", &self.config)
             .field("logs", &count)
+            .field("failed", &self.failed.len())
             .finish_non_exhaustive()
     }
 }
 
 impl LogManager {
-    /// Opens `data_dir` (created if missing). Every log it creates uses
-    /// `config`.
+    /// Opens `data_dir` (created if missing) and **reopens every partition
+    /// log in it** (§9; see `Log::open`: sealed segments trusted, the active
+    /// segment scanned, a torn tail truncated). Every log it creates or
+    /// reopens uses `config`.
     ///
-    /// Fails with `RecoveryNotSupported` if `data_dir` already holds a
-    /// partition directory: reopening logs is crash recovery (§9, milestone
-    /// M3). Other entries (stray files, unrelated directories) are ignored.
+    /// A partition whose log fails to reopen (a file that cannot be opened,
+    /// corruption before the active segment's tail) is logged at error level
+    /// and recorded as failed; the others load normally. A failed partition
+    /// is not in [`LogManager::get`], and [`LogManager::get_or_create`]
+    /// refuses it with `Io` (the broker answers -1) instead of creating a
+    /// fresh log over its files. Its files are left untouched.
+    ///
+    /// Fails as a whole only if `config` is invalid or `data_dir` itself
+    /// cannot be created or listed. Entries that are not `<topic>-<partition>`
+    /// directories (stray files, unrelated directories) are ignored.
     pub fn open(data_dir: &Path, config: LogConfig) -> Result<LogManager> {
         config.validate()?;
         fs::create_dir_all(data_dir)?;
+        let mut logs = HashMap::new();
+        let mut failed = HashMap::new();
         for entry in fs::read_dir(data_dir)? {
             let entry = entry?;
             let name = entry.file_name();
-            if entry.file_type()?.is_dir()
-                && let Some(name) = name.to_str()
-                && parse_partition_dir_name(name).is_some()
-            {
-                return Err(StorageError::RecoveryNotSupported(format!(
-                    "{} already contains partition directory {name}",
-                    data_dir.display()
-                )));
+            let Some((topic, partition)) = name.to_str().and_then(parse_partition_dir_name) else {
+                continue;
+            };
+            if !entry.file_type()?.is_dir() {
+                continue;
             }
+            let key = (topic.to_owned(), partition);
+            match Log::open(&entry.path(), config.clone()) {
+                Ok(log) => {
+                    logs.insert(key, Arc::new(log));
+                }
+                Err(e) => {
+                    tracing::error!(
+                        topic, partition, error = %e,
+                        "cannot reopen partition log; it answers errors until fixed and restarted"
+                    );
+                    // Keep the bare cause: get_or_create wraps it in Io again.
+                    let reason = match &e {
+                        StorageError::Io(io) => io.to_string(),
+                        other => other.to_string(),
+                    };
+                    failed.insert(key, reason);
+                }
+            }
+        }
+        if !logs.is_empty() || !failed.is_empty() {
+            tracing::info!(
+                data_dir = %data_dir.display(),
+                reopened = logs.len(),
+                failed = failed.len(),
+                "reopened partition logs"
+            );
         }
         Ok(LogManager {
             data_dir: data_dir.to_path_buf(),
             config,
-            logs: RwLock::new(HashMap::new()),
+            logs: RwLock::new(logs),
+            failed,
         })
     }
 
@@ -136,11 +175,17 @@ impl LogManager {
     /// does not exist yet.
     ///
     /// Fails with `InvalidName` for a topic outside [`validate_topic_name`]
-    /// or a negative partition; nothing is created then. Concurrent calls for
-    /// the same partition all get the same `Log`.
+    /// or a negative partition; nothing is created then. Fails with `Io` for
+    /// a partition that failed to reopen at [`LogManager::open`]. Concurrent
+    /// calls for the same partition all get the same `Log`.
     pub fn get_or_create(&self, topic: &str, partition: i32) -> Result<Arc<Log>> {
         if let Some(log) = self.get(topic, partition) {
             return Ok(log);
+        }
+        if let Some(reason) = self.failed.get(&(topic.to_owned(), partition)) {
+            return Err(StorageError::Io(std::io::Error::other(format!(
+                "partition log {topic}-{partition} failed to reopen at startup: {reason}"
+            ))));
         }
         validate_topic_name(topic)?;
         if partition < 0 {
@@ -288,20 +333,90 @@ mod tests {
     }
 
     #[test]
-    fn open_refuses_existing_partition_dirs_but_ignores_other_entries() {
+    fn open_reopens_partition_dirs_and_ignores_other_entries() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join(".DS_Store"), b"").unwrap();
+        fs::write(tmp.path().join("broker.id"), b"1").unwrap();
         fs::create_dir(tmp.path().join("not a partition")).unwrap();
         fs::write(tmp.path().join("chat-0"), b"a file, not a dir").unwrap();
         let mgr = open(tmp.path());
-        mgr.get_or_create("chat", 1).unwrap();
-        drop(mgr);
+        let log = mgr.get_or_create("chat", 1).unwrap();
+        log.append(&mut message_set(&[b"a", b"b"])).unwrap();
+        mgr.get_or_create("chat-room", 12).unwrap();
+        drop((log, mgr));
 
-        let err = LogManager::open(tmp.path(), LogConfig::default()).unwrap_err();
-        assert!(
-            matches!(err, StorageError::RecoveryNotSupported(_)),
+        let mgr = open(tmp.path());
+        assert_eq!(mgr.get("chat", 1).unwrap().high_watermark(), 2);
+        assert_eq!(mgr.get("chat-room", 12).unwrap().high_watermark(), 0);
+        assert!(mgr.get("chat", 0).is_none()); // the file named chat-0
+        assert_eq!(mgr.read_logs().len(), 2);
+        assert!(mgr.failed.is_empty());
+        // Appends continue on the reopened log.
+        let log = mgr.get_or_create("chat", 1).unwrap();
+        assert_eq!(
+            log.append(&mut message_set(&[b"c"])).unwrap().base_offset,
+            2
+        );
+    }
+
+    #[test]
+    fn a_partition_that_fails_to_reopen_fails_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = open(tmp.path());
+        for partition in 0..3 {
+            let log = mgr.get_or_create("chat", partition).unwrap();
+            log.append(&mut message_set(&[b"one", b"two"])).unwrap();
+        }
+        drop(mgr);
+        // Corrupt partition 1 before its tail: a bad CRC in its first message.
+        let segment = tmp.path().join("chat-1").join("00000000000000000000.log");
+        let mut bytes = fs::read(&segment).unwrap();
+        bytes[20] ^= 1;
+        fs::write(&segment, &bytes).unwrap();
+
+        let mgr = open(tmp.path());
+        assert_eq!(mgr.get("chat", 0).unwrap().high_watermark(), 2);
+        assert_eq!(mgr.get("chat", 2).unwrap().high_watermark(), 2);
+        assert!(mgr.get("chat", 1).is_none());
+        let err = mgr.get_or_create("chat", 1).unwrap_err();
+        assert!(matches!(err, StorageError::Io(_)), "{err}");
+        assert_eq!(err.error_code(), -1);
+        assert!(err.to_string().contains("failed to reopen"), "{err}");
+        assert_eq!(
+            err.to_string().matches("storage I/O error").count(),
+            1,
             "{err}"
         );
+        // Nothing was created over the old files, which are untouched.
+        assert_eq!(fs::read(&segment).unwrap(), bytes);
+        assert!(mgr.get("chat", 1).is_none());
+        // Other partitions, new and old, keep working.
+        mgr.get_or_create("chat", 3).unwrap();
+        let log = mgr.get("chat", 0).unwrap();
+        assert_eq!(
+            log.append(&mut message_set(&[b"x"])).unwrap().base_offset,
+            2
+        );
+    }
+
+    #[test]
+    fn unreadable_partition_dir_fails_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = open(tmp.path());
+        mgr.get_or_create("chat", 0).unwrap();
+        mgr.get_or_create("chat", 1).unwrap();
+        drop(mgr);
+        let dir = tmp.path().join("chat-0");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&dir).is_ok(); // true when tests run as root
+        let mgr = open(tmp.path());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(mgr.get("chat", 1).is_some());
+        if !readable {
+            assert!(mgr.get("chat", 0).is_none());
+            assert!(mgr.get_or_create("chat", 0).is_err());
+        }
     }
 
     #[test]

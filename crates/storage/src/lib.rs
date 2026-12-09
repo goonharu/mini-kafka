@@ -23,6 +23,7 @@ mod error;
 mod index;
 mod log;
 mod log_manager;
+mod recover;
 #[cfg_attr(
     not(test),
     expect(

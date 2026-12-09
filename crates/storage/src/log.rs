@@ -53,7 +53,8 @@ use crate::config::LogConfig;
 use crate::error::{Result, StorageError};
 use crate::index::{IndexMark, IndexView, OffsetIndex};
 use crate::log_manager::parse_partition_dir_name;
-use crate::segment::{self, LOG_EXTENSION, Segment};
+use crate::recover;
+use crate::segment::{self, INDEX_EXTENSION, LOG_EXTENSION, Segment};
 #[cfg(test)]
 use crate::testing;
 
@@ -217,6 +218,120 @@ impl Log {
             sealed: Arc::new(BTreeMap::new()),
             failed: None,
         };
+        Ok(Log::from_writer(dir, config, writer))
+    }
+
+    /// Reopens the log in `dir` after a restart (storage contract §9, PLAN §5
+    /// stretch 2):
+    ///
+    /// 1. Lists the `.log` files by base offset and deletes `.index` files
+    ///    that have no `.log` (left by a crash in the middle of a roll).
+    /// 2. **Sealed segments** (all but the last) were fsynced at roll (D8)
+    ///    and are trusted: each is opened with its index loaded as stored. A
+    ///    sealed segment whose files fail to open or whose index is invalid
+    ///    fails the whole open; recovery does not go beyond the active
+    ///    segment.
+    /// 3. **The active segment** is recovered (see `recover`): scanned whole,
+    ///    a torn tail truncated, its index rebuilt.
+    /// 4. The directory is fsynced, then the log start (first base offset),
+    ///    next offset and high watermark are restored from the scan.
+    ///
+    /// A directory without any segment (a crash inside `create`) gets a
+    /// fresh, empty log at offset 0.
+    ///
+    /// Fails with `Io(InvalidData)` on corruption before the active
+    /// segment's tail, or with the I/O error of a file that cannot be
+    /// opened; the caller fails only this partition.
+    pub(crate) fn open(dir: &Path, config: LogConfig) -> Result<Log> {
+        config.validate()?;
+        let mut logs = Vec::new();
+        let mut indexes = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some(base) = segment::parse_file_name(name, LOG_EXTENSION) {
+                logs.push(base);
+            } else if let Some(base) = segment::parse_file_name(name, INDEX_EXTENSION) {
+                indexes.push(base);
+            }
+        }
+        logs.sort_unstable();
+        let mut removed = false;
+        for base in indexes {
+            if logs.binary_search(&base).is_err() {
+                fs::remove_file(dir.join(segment::file_name(base, INDEX_EXTENSION)))?;
+                removed = true;
+            }
+        }
+        if removed {
+            sync_dir(dir)?;
+        }
+        let Some((&active_base, sealed_bases)) = logs.split_last() else {
+            return Log::create(dir, config);
+        };
+
+        let mut sealed = BTreeMap::new();
+        for (i, &base) in sealed_bases.iter().enumerate() {
+            let segment = Segment::open(dir, base)?;
+            let index = OffsetIndex::open(
+                dir,
+                base,
+                config.index_interval_bytes,
+                segment.size(),
+                config.index_capacity(),
+            )?;
+            // The next segment starts where this one ends: its index cannot
+            // reach that far.
+            let next_base = logs[i + 1];
+            if let Some(last) = index.entries().last()
+                && base + i64::from(last.relative_offset) >= next_base
+            {
+                return Err(corrupt_log(format!(
+                    "{}: sealed segment {base} indexes offsets at or past the next segment {next_base}",
+                    dir.display()
+                )));
+            }
+            sealed.insert(
+                base,
+                SegmentView {
+                    base_offset: base,
+                    file: segment.file(),
+                    end: segment.size(),
+                    index: index.view(),
+                },
+            );
+        }
+
+        let recovered = recover::recover_active(dir, active_base, &config)?;
+        sync_dir(dir)?;
+        let log_start_offset = logs[0];
+        let writer = Writer {
+            segment: recovered.segment,
+            index: recovered.index,
+            next_offset: recovered.next_offset,
+            log_start_offset,
+            sealed: Arc::new(sealed),
+            failed: None,
+        };
+        let log = Log::from_writer(dir, config, writer);
+        if recovered.truncated > 0 {
+            tracing::warn!(
+                topic = %log.topic, partition = log.partition, segment = active_base,
+                bytes = recovered.truncated,
+                "reopen: truncated a torn tail (a write the crash interrupted, never acked)"
+            );
+        }
+        tracing::info!(
+            topic = %log.topic, partition = log.partition, segments = logs.len(),
+            log_start_offset, high_watermark = recovered.next_offset,
+            "reopened partition log"
+        );
+        Ok(log)
+    }
+
+    /// Wraps a ready writer state into a `Log` and publishes its first
+    /// snapshot.
+    fn from_writer(dir: &Path, config: LogConfig, writer: Writer) -> Log {
         let end = Arc::new(writer.snapshot());
         let (new_data, _) = watch::channel(end.high_watermark);
         let (topic, partition) = dir
@@ -227,7 +342,7 @@ impl Log {
                 || (dir.display().to_string(), -1),
                 |(t, p)| (t.to_owned(), p),
             );
-        Ok(Log {
+        Log {
             dir: dir.to_path_buf(),
             topic,
             partition,
@@ -237,7 +352,7 @@ impl Log {
             new_data,
             #[cfg(test)]
             faults: testing::Faults::default(),
-        })
+        }
     }
 
     /// Subscribes to new data (§10): the receiver holds the high watermark
@@ -1247,6 +1362,186 @@ mod tests {
         assert!(sync_dir(&dir.path().join("missing")).is_err());
         assert_eq!(parent_dir(Path::new("chat-0")), Path::new("."));
         assert_eq!(parent_dir(Path::new("/data/chat-0")), Path::new("/data"));
+    }
+
+    // ---- reopen (PLAN §5 stretch 2) ----
+
+    fn reopen(dir: &Path, config: LogConfig) -> Log {
+        Log::open(dir, config).unwrap()
+    }
+
+    fn offsets_from(log: &Log, from: i64) -> Vec<i64> {
+        let mut next = from;
+        let mut seen = Vec::new();
+        while next < log.high_watermark() {
+            let got = read_all(log, next);
+            seen.extend(got.iter().map(|m| m.0));
+            next = got.last().unwrap().0 + 1;
+        }
+        seen
+    }
+
+    #[test]
+    fn reopen_continues_where_the_log_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), small_config());
+        append_n(&log, 0, 10);
+        drop(log);
+
+        let log = reopen(dir.path(), small_config());
+        assert_eq!((log.log_start_offset(), log.high_watermark()), (0, 10));
+        assert_eq!(*log.subscribe().borrow(), 10);
+        assert_eq!(read_all(&log, 3)[0], (3, 3u32.to_be_bytes().to_vec()));
+        let info = log.append(&mut message_set(&[b"after"])).unwrap();
+        assert_eq!(info.base_offset, 10);
+        drop(log);
+
+        // Reopen again: the append after the first reopen is there too.
+        let log = reopen(dir.path(), small_config());
+        assert_eq!(log.high_watermark(), 11);
+        assert_eq!(read_all(&log, 10), [(10, b"after".to_vec())]);
+    }
+
+    #[test]
+    fn reopen_keeps_sealed_segments_and_rolls_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        append_n(&log, 0, 7);
+        drop(log);
+
+        let log = reopen(dir.path(), three_per_segment());
+        assert_eq!(segment_bases(&log), [0, 3, 6]);
+        assert_eq!(log.high_watermark(), 7);
+        assert_eq!(offsets_from(&log, 0), (0..7).collect::<Vec<_>>());
+        // Every offset is readable directly (sealed indexes loaded).
+        for offset in 0..7 {
+            assert_eq!(read_all(&log, offset)[0].0, offset);
+        }
+        // Appends continue and roll as before.
+        append_n(&log, 7, 3);
+        assert_eq!(segment_bases(&log), [0, 3, 6, 9]);
+        assert_eq!(offsets_from(&log, 0), (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn reopen_truncates_a_torn_tail_in_the_active_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        append_n(&log, 0, 5); // segments 0 (0..3) and 3 (3, 4)
+        drop(log);
+        let active = dir.path().join(segment::file_name(3, LOG_EXTENSION));
+        let len = fs::metadata(&active).unwrap().len();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&active)
+            .unwrap()
+            .set_len(len - 3)
+            .unwrap();
+
+        let log = reopen(dir.path(), three_per_segment());
+        assert_eq!(log.high_watermark(), 4); // offset 4 was torn
+        assert_eq!(offsets_from(&log, 0), [0, 1, 2, 3]);
+        // The next append takes the torn message's offset.
+        assert_eq!(
+            log.append(&mut message_set(&[b"xxxx"]))
+                .unwrap()
+                .base_offset,
+            4
+        );
+    }
+
+    #[test]
+    fn reopen_refuses_corruption_in_the_active_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), small_config());
+        append_n(&log, 0, 5);
+        drop(log);
+        let active = dir.path().join(segment::file_name(0, LOG_EXTENSION));
+        let mut bytes = fs::read(&active).unwrap();
+        bytes[msg4() as usize - 1] ^= 1; // CRC of offset 0
+        fs::write(&active, &bytes).unwrap();
+        let err = Log::open(dir.path(), small_config()).unwrap_err();
+        assert!(err.to_string().contains("corrupt before its tail"), "{err}");
+        assert_eq!(fs::read(&active).unwrap(), bytes); // left as it was
+    }
+
+    #[test]
+    fn reopen_after_a_crash_inside_a_roll() {
+        // The old segment was sealed (fsynced) and the new .log created, but
+        // the crash came before its .index.
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        append_n(&log, 0, 3);
+        drop(log);
+        Segment::create(dir.path(), 3).unwrap();
+        let log = reopen(dir.path(), three_per_segment());
+        assert_eq!(segment_bases(&log), [0, 3]);
+        assert_eq!(log.high_watermark(), 3);
+        assert!(
+            dir.path()
+                .join(segment::file_name(3, INDEX_EXTENSION))
+                .exists()
+        );
+        append_n(&log, 3, 1);
+        assert_eq!(offsets_from(&log, 0), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn reopen_deletes_orphan_index_files() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(new_log(dir.path(), small_config()));
+        let orphan = dir.path().join(segment::file_name(99, INDEX_EXTENSION));
+        fs::write(&orphan, [0; 8]).unwrap();
+        fs::write(dir.path().join("notes.txt"), b"not ours").unwrap();
+        let log = reopen(dir.path(), small_config());
+        assert!(!orphan.exists());
+        assert!(dir.path().join("notes.txt").exists()); // other files left alone
+        assert_eq!(log.high_watermark(), 0);
+    }
+
+    #[test]
+    fn reopen_of_a_dir_without_segments_starts_fresh() {
+        // A crash inside `create` after the directory, before the segment.
+        let dir = tempfile::tempdir().unwrap();
+        let log = reopen(dir.path(), small_config());
+        assert_eq!((log.log_start_offset(), log.high_watermark()), (0, 0));
+        append_n(&log, 0, 2);
+        assert_eq!(log.high_watermark(), 2);
+    }
+
+    #[test]
+    fn reopen_fails_on_a_broken_sealed_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = new_log(dir.path(), three_per_segment());
+        append_n(&log, 0, 7);
+        drop(log);
+        // Sealed indexes are trusted, not rebuilt: a missing one fails.
+        let index = dir.path().join(segment::file_name(3, INDEX_EXTENSION));
+        fs::remove_file(&index).unwrap();
+        let err = Log::open(dir.path(), three_per_segment()).unwrap_err();
+        assert!(
+            matches!(&err, StorageError::Io(e) if e.kind() == io::ErrorKind::NotFound),
+            "{err}"
+        );
+
+        // An index reaching into the next segment fails too.
+        fs::write(&index, [0, 0, 0, 9, 0, 0, 0, 1]).unwrap(); // relative 9 at position 1
+        let err = Log::open(dir.path(), three_per_segment()).unwrap_err();
+        assert!(err.to_string().contains("past the next segment"), "{err}");
+    }
+
+    #[test]
+    fn reopen_rejects_an_invalid_config() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(new_log(dir.path(), small_config()));
+        let config = LogConfig {
+            index_interval_bytes: 0,
+            ..Default::default()
+        };
+        assert!(matches!(
+            Log::open(dir.path(), config),
+            Err(StorageError::InvalidConfig(_))
+        ));
     }
 
     // ---- new-data notifier (§10) ----
