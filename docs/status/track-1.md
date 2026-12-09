@@ -9,9 +9,9 @@ as the code it describes. Format: docs/AGENTS.md, section 8.
 ## Stage
 M0 (contracts, together): decided and merged (#13, D1-D14)
 M1 (storage): merged (#8, #9, #10, #11)
-M2 (broker): Metadata and CreateTopic merged (#14); Produce, Fetch, ListOffsets and
-storage wiring in review (#19). Integration (PLAN §3) passed in Compose.
-Stretch 2 (log reopen after restart): in review, stacked on #19 (`feat/storage-reopen`)
+M2 (broker): merged (#14 Metadata and CreateTopic; #19 Produce, Fetch, ListOffsets
+and storage wiring). Integration (PLAN §3) passed in Compose.
+Stretch 2 (log reopen after restart): in review (#21, `feat/storage-reopen`, into `main`)
 
 ## Done on main
 - Storage M1: #8 (contract draft `docs/contracts/storage.md`), #9 (segments, sparse
@@ -24,7 +24,7 @@ Stretch 2 (log reopen after restart): in review, stacked on #19 (`feat/storage-r
   - [x] `LogManager`: one per broker, `data_dir/<topic>-<partition>/`, `get`,
     `get_or_create`, topic-name check in `validate_topic_name`, lowercase
     `[a-z0-9._-]`, 1-200 chars, not `.`/`..` (D9). Refuses an existing data dir until
-    log reopen (stretch 2, `feat/storage-reopen`).
+    log reopen (stretch 2, #21).
   - [x] new-data notifier: `Log::subscribe()` → `tokio::sync::watch::Receiver<i64>`
     holding the high watermark, for the broker's long-poll Fetch (§10).
 - Broker (#14):
@@ -45,9 +45,7 @@ Stretch 2 (log reopen after restart): in review, stacked on #19 (`feat/storage-r
     during CreateTopic answers -1. Checked with `mk` from #7 against 3 local brokers:
     `mk create chat --partitions 6` (6 partitions round-robin, 36 on repeat), `mk topics`
     (leader `none` once a broker stops).
-
-## In progress
-- Storage on `feat/broker-storage` (#19):
+- Storage (#19):
   - [x] real offsets (D4): `Log::append` calls `mk_protocol::assign_offsets` directly
     and indexes from the byte ranges it returns (one parse per set). The
     `OffsetStamper` seam, `StampError` and `message_bounds` are gone;
@@ -63,7 +61,7 @@ Stretch 2 (log reopen after restart): in review, stacked on #19 (`feat/storage-r
     the append is rolled back, an error is logged with topic and partition, and every
     later append returns `Io` (broker: -1) until the broker restarts; reads keep working.
     Owner decision 2026-12-08.
-- Broker on `feat/broker-storage` (#19):
+- Broker (#19):
   - [x] #14 review follow-ups: CreateTopic is validated once, in
     `Cluster::create_topic_with` before any etcd call (dispatch only maps the error);
     17 and 37 are matched by name and any other `validate` code is answered unchanged
@@ -78,8 +76,8 @@ Stretch 2 (log reopen after restart): in review, stacked on #19 (`feat/storage-r
     before answering, so the answer follows the fsync and each connection's answers stay
     in request order. Corrupt set 2 with nothing appended, message over 1 MiB 10,
     storage failure -1, empty set 0 with `base_offset` = high watermark. The broker
-    opens `LogManager` on `data_dir` at startup (on #19 alone it refuses old partition
-    logs; `feat/storage-reopen` reopens them).
+    opens `LogManager` on `data_dir` at startup (on `main` it refuses old partition
+    logs; #21 reopens them).
   - [x] **Fetch** (D5): negative `max_bytes` closes the connection (warn log); negative
     `max_wait_ms`/`min_bytes` count as 0. Reads from `offset` (cut at `max_bytes`, at
     least one whole message, capped at 16 MiB minus 18 so the answer fits one frame) and
@@ -97,7 +95,9 @@ Stretch 2 (log reopen after restart): in review, stacked on #19 (`feat/storage-r
     10 with lag 0; no broker warnings.
   - Known limit: a read stops at its segment's end, so right at a roll a fetch can hold
     fewer than `min_bytes` and waits out `max_wait_ms` (rare with 64 MiB segments).
-- Log reopen after restart (PLAN §5 stretch 2) on `feat/storage-reopen`, stacked on #19.
+
+## In progress
+- Log reopen after restart (PLAN §5 stretch 2) on `feat/storage-reopen` (#21, into `main`).
   Owner decisions 2026-12-08:
   - [x] active-segment recovery (`recover.rs`): the **whole** active segment is scanned
     (size, complete body, CRC/magic/attributes via `assign_offsets`, offset = previous +
@@ -139,22 +139,22 @@ Stretch 2 (log reopen after restart): in review, stacked on #19 (`feat/storage-r
   | `RUST_LOG` | - | `info` | log level |
 
   A data dir remembers its broker id in `broker.id`; starting another id on it fails.
-  Without log reopen (#19 alone), a restarted broker needs a fresh data dir and a fresh
-  etcd. With `feat/storage-reopen`, a restart keeps its data, **as long as etcd keeps
+  Without log reopen (`main` until #21 merges), a restarted broker needs a fresh data dir
+  and a fresh etcd. With #21, a restart keeps its data, **as long as etcd keeps
   its placements too**: reopened partitions are checked against etcd, so after an etcd
   reset they answer 3 or 6 until the topic is placed the same way again. For Compose
   that means a volume for each broker's `/data` **and** for etcd, or neither.
 - **Build note:** `etcd-client` needs `protoc` at build time. macOS: `brew install
   protobuf`; Docker build stage (Debian): `apt-get install -y protobuf-compiler`.
-- **Broker answers Metadata and CreateTopic** (on `main`), and **Produce, Fetch and
-  ListOffsets** (#19, not merged yet): errors 1, 2, 3, 6, 10 and -1 as above; clients
+- **Broker answers Metadata, CreateTopic, Produce, Fetch and ListOffsets** (on `main`,
+  #14 and #19): errors 1, 2, 3, 6, 10 and -1 as above; clients
   refresh metadata on 3 and 6. Long-poll Fetch holds its connection for up to
   `max_wait_ms` (D5: one fetch connection per partition).
 - **Shutdown:** the broker revokes its lease on SIGTERM (`docker stop`) or Ctrl-C, so its
   key goes at once; a killed broker's key goes within 10 s.
 
 ## Blocked on / needs from others
-- #19 review and merge (Hardik). `feat/storage-reopen` is stacked on #19 until then.
+- Nothing except Hardik's review and merge of #21 (stretch 2, log reopen).
 
 ## Contract change requests
 - storage.md §11 (draft): `LogManager::open` takes `data_dir` as its own argument
