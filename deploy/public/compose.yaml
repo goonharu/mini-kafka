@@ -1,0 +1,36 @@
+# Side project: the chat in a browser, on top of the demo cluster.
+# Use it together with the main file (paths below are relative to deploy/):
+#
+#   docker compose -f deploy/compose.yaml -f deploy/public/compose.yaml up -d --build
+#     -> the page on http://localhost:8080 (this machine only)
+#
+#   ... --profile public up -d
+#     -> also a Cloudflare quick tunnel: a public https://<random>.trycloudflare.com
+#        address, printed by `logs tunnel`. No account; the address changes on restart.
+#
+# Browsers only reach the gateway; brokers and etcd stay inside the Compose network.
+
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/public/Dockerfile
+    image: mini-kafka-gateway:dev
+    init: true
+    depends_on:
+      create-topics:
+        condition: service_completed_successfully
+    environment:
+      MK_BOOTSTRAP: broker-1:9092,broker-2:9092,broker-3:9092
+      GATEWAY_TOPIC: chat
+      GATEWAY_MAX_CLIENTS: "100"
+    ports:
+      - "127.0.0.1:8080:8080" # this machine only; the tunnel is the public way in
+    restart: on-failure:5
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: [public]
+    depends_on: [gateway]
+    command: ["tunnel", "--no-autoupdate", "--url", "http://gateway:8080"]
+    restart: on-failure:5
