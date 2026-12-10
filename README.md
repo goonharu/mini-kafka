@@ -6,6 +6,7 @@ Coordination uses **etcd** instead of ZooKeeper. On top of it run a terminal cha
 browser chat with live moderation, and a statistics consumer group.
 
 **Team:** Aung Htin Kyaw (Goon) · Arthur Pasomthong · Hardik Vijay
+
 GOMS final project, MUIC, December 2026.
 
 ## What it does
