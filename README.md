@@ -132,8 +132,10 @@ cargo build
 cargo test                        # unit tests
 docker run -d --name mk-etcd -p 2379:2379 gcr.io/etcd-development/etcd:v3.6.15 \
   etcd --listen-client-urls=http://0.0.0.0:2379 --advertise-client-urls=http://127.0.0.1:2379
-ETCD_ENDPOINTS=127.0.0.1:2379 cargo test --workspace --all-features -- --include-ignored   # plus the etcd tests
+ETCD_ENDPOINTS=127.0.0.1:2379 cargo test --workspace --all-features -- --include-ignored --test-threads=1   # plus the etcd tests
 ```
+
+The etcd tests share one etcd, so they run one at a time (`--test-threads=1`).
 
 A broker reads its settings from flags or environment variables: `MK_BROKER_ID`,
 `MK_BIND_ADDR` (default `127.0.0.1:9092`), `MK_ADVERTISED_ADDR`, `MK_ETCD_ENDPOINTS` and
