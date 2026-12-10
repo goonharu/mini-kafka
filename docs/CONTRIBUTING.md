@@ -6,7 +6,7 @@
 |---|---|---|---|
 | 1. Broker & Storage | Aung Htin Kyaw | Hardik Vijay | `crates/storage`, `crates/broker` |
 | 2. Coordination & Groups | Hardik Vijay | Arthur Pasomthong | `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver` |
-| 3. Producer, Chat & Deploy | Arthur Pasomthong | Aung Htin Kyaw | `crates/protocol`, `crates/client` (producer module), `crates/cli`, `apps/chat-tui`, `apps/gateway`, `web/`, `deploy/` |
+| 3. Producer, Chat & Deploy | Arthur Pasomthong | Aung Htin Kyaw | `crates/protocol`, `crates/client` (producer module), `crates/cli`, `apps/chat-tui`, `apps/gateway`, `apps/moderator`, `web/`, `deploy/` |
 
 - Work only in your own area.
 - **Shared contracts** (`crates/protocol`, the public APIs of `crates/storage` and
