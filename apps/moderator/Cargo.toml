@@ -1,0 +1,19 @@
+[package]
+name = "mk-moderator"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "mk-moderator"
+path = "src/main.rs"
+
+[dependencies]
+# A group member on etcd (D13), and the producer for moderation events.
+mk-client = { version = "0.1.0", path = "../../crates/client", features = ["group"] }
+mk-protocol = { version = "0.1.0", path = "../../crates/protocol" }
+# The stats app's reader, offset tally and settings: the same group loop.
+mk-stats = { version = "0.1.0", path = "../stats" }
+etcd-client = "0.21"
+# Moderation events are JSON values on the moderation topic.
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }

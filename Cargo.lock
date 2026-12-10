@@ -1202,6 +1202,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mk-moderator"
+version = "0.1.0"
+dependencies = [
+ "etcd-client",
+ "mk-client",
+ "mk-protocol",
+ "mk-stats",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "mk-protocol"
 version = "0.1.0"
 dependencies = [

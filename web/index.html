@@ -47,6 +47,9 @@
   .msg.mine { background: var(--mine); margin: 0 -8px; padding: 3px 8px; border-radius: 6px; }
   .user { font-weight: 650; }
   .off { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .msg .body { transition: opacity .6s; }
+  .msg.struck .body { text-decoration: line-through; text-decoration-color: var(--warn); text-decoration-thickness: 2px; opacity: .55; }
+  .msg.removed .body { color: var(--muted); font-style: italic; }
   .notice { color: var(--muted); font-style: italic; font-size: 13px; padding: 3px 0; }
   .notice.error { color: var(--warn); font-style: normal; }
   footer { color: var(--muted); font-size: 12px; }
@@ -80,7 +83,8 @@
     </form>
   </section>
 
-  <footer>Your message appears once it comes back from the log, so every tab shows the same order.</footer>
+  <footer>Your message appears once it comes back from the log, so every tab shows the same order.
+    A moderator (its own consumer group on the same log) removes bad messages and bans repeat offenders.</footer>
 </main>
 
 <script>
@@ -103,6 +107,19 @@ function line(cls, parts) {
   log.appendChild(div);
   while (log.childElementCount > 1000) log.firstElementChild.remove();
   if (stick) log.scrollTop = log.scrollHeight;
+  return div;
+}
+
+const REMOVED = "message removed by the moderator";
+
+function removeLater(div) {
+  // Live: show the line struck through for a moment, then replace it.
+  div.classList.add("struck");
+  setTimeout(() => {
+    div.classList.remove("struck");
+    div.classList.add("removed");
+    div.querySelector(".body").textContent = REMOVED;
+  }, 1500);
 }
 
 function notice(text, error) {
@@ -133,11 +150,20 @@ $("join-form").addEventListener("submit", (e) => {
       notice(`joined #${m.room}: reading ${m.topic}/${m.partition} (last ${m.history} messages, then live)`);
     } else if (m.type === "message") {
       const mine = m.user === me;
-      line(mine ? "msg mine" : "msg", [
+      const div = line(mine ? "msg mine" : "msg", [
         [String(m.offset), "off"],
         ...(m.user ? [[m.user, "user"], [": "]] : []),
-        [m.text],
+        [m.hidden ? REMOVED : m.text, "body"],
       ]);
+      div.dataset.offset = String(m.offset);
+      if (m.hidden) div.classList.add("removed");
+    } else if (m.type === "hide") {
+      const div = log.querySelector(`.msg[data-offset="${Number(m.offset)}"]`);
+      if (div && !div.classList.contains("removed")) removeLater(div);
+    } else if (m.type === "banned") {
+      notice(m.text, true);
+      $("text").disabled = true;
+      $("send").disabled = true;
     } else if (m.type === "notice") {
       notice(m.text);
     } else if (m.type === "error") {
@@ -150,6 +176,7 @@ $("join-form").addEventListener("submit", (e) => {
     $("send").disabled = true;
   };
   $("send").disabled = false;
+  $("text").disabled = false;
 });
 
 $("send-form").addEventListener("submit", (e) => {
