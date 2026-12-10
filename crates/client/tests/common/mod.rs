@@ -1,6 +1,7 @@
 //! Helpers shared by the etcd integration tests. Each test binary uses a subset.
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use etcd_client::{Client, GetOptions};
@@ -15,13 +16,17 @@ pub async fn client() -> Client {
         .expect("connect to etcd")
 }
 
-/// A lowercase name (valid as a group or a topic) no other test run uses.
+/// A lowercase name (valid as a group or a topic) that no other test uses, in this
+/// run or any other. The process id and time separate runs; the counter separates
+/// calls within one run, so tests running in parallel never share a key.
 pub fn fresh_name(tag: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("test-{tag}-{}-{nanos}", std::process::id())
+    format!("test-{tag}-{}-{nanos}-{n}", std::process::id())
 }
 
 /// Writes `/mk/topics/<topic>/partitions/<p>` -> "1" for each `p`; returns the

@@ -4,30 +4,15 @@
 //! `ETCD_ENDPOINTS=127.0.0.1:2379 cargo test -p mk-client --features group --test membership_etcd -- --ignored`
 #![cfg(feature = "group")]
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+mod common;
 
+use std::time::Duration;
+
+use common::{client, fresh_name as fresh_group};
 use etcd_client::Client;
 use mk_client::group::{GroupError, Membership, member_key};
 
 const SHORT_TTL: Duration = Duration::from_secs(3);
-
-async fn client() -> Client {
-    let endpoints =
-        std::env::var("ETCD_ENDPOINTS").expect("set ETCD_ENDPOINTS, e.g. 127.0.0.1:2379");
-    let endpoints: Vec<&str> = endpoints.split(',').collect();
-    Client::connect(endpoints, None)
-        .await
-        .expect("connect to etcd")
-}
-
-/// A group name no other test run uses.
-fn fresh_group(tag: &str) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    format!("test-{tag}-{}-{nanos}", std::process::id())
-}
 
 /// The member key's value and lease, or `None` if the key is absent.
 async fn read_member(c: &mut Client, group: &str, m: &Membership) -> Option<(String, i64)> {

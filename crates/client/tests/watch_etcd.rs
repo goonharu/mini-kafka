@@ -1,14 +1,15 @@
 //! The watch from revision R + 1 against a real etcd (D13, etcd-keys.md §6 step 1).
 //!
-//! Ignored by default. Run one at a time (one test compacts etcd's history):
-//! `ETCD_ENDPOINTS=127.0.0.1:2379 cargo test -p mk-client --features group --test watch_etcd -- --ignored --test-threads=1`
+//! Ignored by default. Run with a local etcd (the compaction test is in
+//! `watch_compaction_etcd.rs`, so these can run in parallel):
+//! `ETCD_ENDPOINTS=127.0.0.1:2379 cargo test -p mk-client --features group --test watch_etcd -- --ignored`
 #![cfg(feature = "group")]
 
 mod common;
 
 use std::time::Duration;
 
-use common::{client, current_revision, delete_topic, fresh_name, put_partitions};
+use common::{client, delete_topic, fresh_name, put_partitions};
 use mk_client::group::{GroupError, GroupSnapshot, GroupWatch, Membership};
 
 const TTL: Duration = Duration::from_secs(5);
@@ -94,28 +95,4 @@ async fn changes_outside_the_watched_prefixes_are_not_reported() {
     assert!(changed_within(&mut w, QUIET).await.is_none());
     m.close().await.unwrap();
     delete_topic(&mut c, &topic2).await;
-}
-
-#[tokio::test]
-#[ignore = "needs etcd at ETCD_ENDPOINTS"]
-async fn compacted_start_revision_is_an_error() {
-    let mut c = client().await;
-    let (group, topic) = (fresh_name("g"), fresh_name("t"));
-    let snap = GroupSnapshot::read(&mut c, &group, &[topic.as_str()])
-        .await
-        .unwrap();
-    put_partitions(&mut c, &topic, &[0, 1]).await;
-    let now = current_revision(&mut c).await;
-    c.compact(now, None).await.unwrap();
-
-    let result = match GroupWatch::after(&mut c, &snap).await {
-        Ok(mut w) => changed_within(&mut w, FIRES).await,
-        Err(e) => Some(Err(e)),
-    };
-
-    assert!(
-        matches!(result, Some(Err(GroupError::Etcd(_)))),
-        "{result:?}"
-    );
-    delete_topic(&mut c, &topic).await;
 }
