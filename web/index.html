@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini Kafka chat</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66;
+    --line: #e3e1dc; --accent: #2f5d8a; --mine: #eaf1f8; --warn: #8a5a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --muted: #9a9892;
+      --line: #33322f; --accent: #8fb6dd; --mine: #1f2a35; --warn: #e0b354;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--ink);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; justify-content: center;
+  }
+  main { width: 100%; max-width: 760px; display: flex; flex-direction: column; padding: 16px; gap: 12px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  .where { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; }
+  input, button { font: inherit; color: inherit; }
+  input {
+    flex: 1 1 140px; min-width: 0; padding: 9px 11px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--bg);
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button {
+    padding: 9px 16px; border-radius: 8px; border: 0; cursor: pointer;
+    background: var(--accent); color: var(--panel); font-weight: 600;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  #join { padding: 16px; }
+  #join p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+  #chat { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 12px; }
+  #log { flex: 1; min-height: 240px; overflow-y: auto; padding: 10px 14px; }
+  .msg { padding: 3px 0; overflow-wrap: anywhere; }
+  .msg.mine { background: var(--mine); margin: 0 -8px; padding: 3px 8px; border-radius: 6px; }
+  .user { font-weight: 650; }
+  .off { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .notice { color: var(--muted); font-style: italic; font-size: 13px; padding: 3px 0; }
+  .notice.error { color: var(--warn); font-style: normal; }
+  footer { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Mini Kafka chat</h1>
+    <span class="where" id="where">not connected</span>
+  </header>
+
+  <section id="join" class="panel">
+    <p>Pick a name and a room. Each room is a key on the <code>chat</code> topic, so it lives on
+       one partition; this page reads only that partition. Names are not verified.</p>
+    <form id="join-form">
+      <input id="user" placeholder="your name" maxlength="32" autocomplete="nickname" required
+             pattern="[A-Za-z0-9._\-]{1,32}" title="1 to 32 letters, digits, '-', '_' or '.'">
+      <input id="room" placeholder="room" value="general" maxlength="32" required
+             pattern="[A-Za-z0-9._\-]{1,32}" title="1 to 32 letters, digits, '-', '_' or '.'">
+      <button type="submit">Join</button>
+    </form>
+  </section>
+
+  <section id="chat">
+    <div id="log" class="panel" aria-live="polite"></div>
+    <form id="send-form">
+      <input id="text" placeholder="message" maxlength="500" autocomplete="off">
+      <button type="submit" id="send">Send</button>
+      <button type="button" id="leave">Leave</button>
+    </form>
+  </section>
+
+  <footer>Your message appears once it comes back from the log, so every tab shows the same order.</footer>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const log = $("log");
+let ws = null;
+let me = null;
+
+function line(cls, parts) {
+  const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+  const div = document.createElement("div");
+  div.className = cls;
+  for (const [text, partCls] of parts) {
+    const span = document.createElement("span");
+    if (partCls) span.className = partCls;
+    span.textContent = text;          // always text, never HTML
+    div.appendChild(span);
+  }
+  log.appendChild(div);
+  while (log.childElementCount > 1000) log.firstElementChild.remove();
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+
+function notice(text, error) {
+  line(error ? "notice error" : "notice", [[text]]);
+}
+
+function showChat(on) {
+  $("join").style.display = on ? "none" : "";
+  $("chat").style.display = on ? "flex" : "none";
+  if (on) $("text").focus();
+}
+
+$("join-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const user = $("user").value.trim();
+  const room = $("room").value.trim();
+  localStorage.setItem("mk-user", user);
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const url = `${proto}://${location.host}/ws?user=${encodeURIComponent(user)}&room=${encodeURIComponent(room)}`;
+  log.replaceChildren();
+  me = user;
+  ws = new WebSocket(url);
+  ws.onopen = () => showChat(true);
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "joined") {
+      $("where").textContent = `#${m.room} · ${m.topic}/${m.partition} · ${m.user}`;
+      notice(`joined #${m.room}: reading ${m.topic}/${m.partition} (last ${m.history} messages, then live)`);
+    } else if (m.type === "message") {
+      const mine = m.user === me;
+      line(mine ? "msg mine" : "msg", [
+        [String(m.offset), "off"],
+        ...(m.user ? [[m.user, "user"], [": "]] : []),
+        [m.text],
+      ]);
+    } else if (m.type === "notice") {
+      notice(m.text);
+    } else if (m.type === "error") {
+      notice(m.text, true);
+    }
+  };
+  ws.onclose = () => {
+    $("where").textContent = "not connected";
+    if ($("chat").style.display !== "none") notice("disconnected", true);
+    $("send").disabled = true;
+  };
+  $("send").disabled = false;
+});
+
+$("send-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(text);
+  $("text").value = "";
+});
+
+$("leave").addEventListener("click", () => {
+  if (ws) ws.close();
+  ws = null;
+  showChat(false);
+});
+
+$("user").value = localStorage.getItem("mk-user") || "";
+</script>
+</body>
+</html>
