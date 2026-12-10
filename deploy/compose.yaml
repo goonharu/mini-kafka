@@ -6,13 +6,13 @@
 # Clients reach brokers by their Compose names (broker-1:9092, ...), which is
 # what each broker advertises in etcd (D12). So clients run inside this network:
 # `mk` through `docker compose run`, the stats app as a service.
-# `docker compose down` gives a fresh cluster: no volumes, because a restarted
-# broker needs a fresh data dir and a fresh etcd until log reopen (PLAN §5).
+# `docker compose down` gives a fresh cluster: there are no volumes. A broker
+# restarted with `restart` (or `stop`, then `start`) keeps its container, so it
+# reopens its logs (#21) and etcd still holds their placements. A broker's data
+# and etcd's placements belong together: never reset one without the other.
 
 name: mini-kafka
 
-# Only broker-1 builds the image; every other service reuses it by name, so
-# a cold `up --build` builds it once instead of three times in parallel.
 # The stats app (Track 2, apps/stats): one member of the consumer group
 # `stats` (D13). It takes no arguments, only these variables. Started by `up`;
 # the demo stops and starts single instances to show a rebalance.
@@ -28,12 +28,15 @@ x-stats: &stats
     STATS_INTERVAL_SECS: 5
   entrypoint: ["mk-stats"]
 
+# Only broker-1 builds the image; every other service reuses it by name, so
+# a cold `up --build` builds it once instead of three times in parallel.
 x-broker: &broker
   image: mini-kafka:dev
   pull_policy: never # local image only: never look for it on Docker Hub
   depends_on: [etcd]
-  # A broker restarted on old data fails until log reopen (PLAN §5); give up
-  # after 5 tries instead of looping.
+  # A crashed broker is started again and reopens its logs (#21). Give up after
+  # 5 tries (e.g. a `broker.id` that does not match the data dir) instead of
+  # looping.
   restart: on-failure:5
   environment: &broker-env
     MK_BIND_ADDR: 0.0.0.0:9092
