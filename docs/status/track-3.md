@@ -105,9 +105,8 @@ M4 web chat (gateway, web page, moderator, public deploy): in review
   `broker-1:9092,broker-2:9092,broker-3:9092`, etcd at `etcd:2379`.
 
 ## Blocked on / needs from others
-- `feat/gateway-public`: Goon's review and merge.
-- `apps/moderator` is a new path, not yet in the ownership table (CONTRIBUTING.md, T2);
-  proposed as Track 3's, next to `apps/gateway`.
+- `feat/gateway-public` (#34): Goon's merge (approved). It adds `apps/moderator` to
+  Track 3 in the ownership table (CONTRIBUTING.md, T2).
 
 ## Contract change requests
 - none

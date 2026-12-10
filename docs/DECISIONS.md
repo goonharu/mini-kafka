@@ -73,7 +73,7 @@ Contracts first (M0, together), then three parallel tracks.
 |---|---|---|---|
 | 1. Broker & Storage | Aung Htin Kyaw | Hardik Vijay | `crates/storage`, `crates/broker` |
 | 2. Coordination & Groups | Hardik Vijay | Arthur Pasomthong | `crates/client` (consumer + group modules), `apps/stats`, `apps/archiver` |
-| 3. Producer, Chat & Deploy | Arthur Pasomthong | Aung Htin Kyaw | `crates/protocol`, `crates/client` (producer module), `crates/cli`, `apps/chat-tui`, `apps/gateway`, `web/`, `deploy/` |
+| 3. Producer, Chat & Deploy | Arthur Pasomthong | Aung Htin Kyaw | `crates/protocol`, `crates/client` (producer module), `crates/cli`, `apps/chat-tui`, `apps/gateway`, `apps/moderator`, `web/`, `deploy/` |
 
 Owners and reviewers assigned 2026-12-04. Each track's reviewer approves every PR in
 that track, so at least two members understand every part of the system.
