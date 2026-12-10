@@ -16,14 +16,14 @@ mod chat;
 mod limit;
 mod moderation;
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{Query, State};
+use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use clap::Parser;
@@ -146,13 +146,10 @@ async fn run(args: Args) -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", args.bind))?;
     eprintln!("mk-gateway: listening on http://{}", args.bind);
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown())
-    .await
-    .map_err(|e| format!("server failed: {e}"))?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown())
+        .await
+        .map_err(|e| format!("server failed: {e}"))?;
     // Messages sent just before shutdown still go out.
     let _ = tokio::time::timeout(TIMEOUT, producer.flush()).await;
     Ok(())
@@ -237,8 +234,6 @@ async fn page() -> impl IntoResponse {
 async fn socket(
     State(gateway): State<Arc<Gateway>>,
     Query(join): Query<Join>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     if let Err(e) =
@@ -249,21 +244,9 @@ async fn socket(
     let Ok(permit) = gateway.slots.clone().try_acquire_owned() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "the chat is full").into_response();
     };
-    let ip = client_ip(&headers, peer);
     upgrade
         .max_message_size(MAX_FRAME)
-        .on_upgrade(move |ws| session(gateway, join, ip, ws, permit))
-}
-
-/// The browser's address: Cloudflare's `CF-Connecting-IP` header when the
-/// request came through the tunnel (only the tunnel and this machine can
-/// reach the gateway), else the TCP peer.
-fn client_ip(headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
-    headers
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or_else(|| peer.ip())
+        .on_upgrade(move |ws| session(gateway, join, ws, permit))
 }
 
 /// Tells a banned tab why it is being closed.
@@ -275,13 +258,12 @@ fn banned() -> Value {
 async fn session(
     gateway: Arc<Gateway>,
     join: Join,
-    ip: IpAddr,
     mut ws: WebSocket,
     _slot: OwnedSemaphorePermit,
 ) {
     let args = &gateway.args;
     let moderation = &gateway.moderation;
-    if moderation.is_banned(&join.user, ip) {
+    if moderation.is_banned(&join.user) {
         let _ = send(&mut ws, banned()).await;
         return;
     }
@@ -323,7 +305,7 @@ async fn session(
             incoming = ws.recv() => match incoming {
                 Some(Ok(WsMessage::Text(text))) => {
                     let Some(text) = chat::clean_text(text.as_str()) else { continue };
-                    if moderation.is_banned(&join.user, ip) {
+                    if moderation.is_banned(&join.user) {
                         let _ = send(&mut ws, banned()).await;
                         break;
                     } else if !limit.allow(Instant::now()) {
@@ -332,7 +314,7 @@ async fn session(
                         let record = Record::new(args.topic.clone(), chat::encode(&join.user, &text))
                             .with_key(join.room.clone())
                             .with_partition(partition);
-                        produce(&gateway, record, ip, notice_tx.clone()).await;
+                        produce(&gateway.producer, record, notice_tx.clone()).await;
                         continue;
                     }
                 }
@@ -361,13 +343,11 @@ async fn session(
                 Ok(Update::Hide { partition: p, offset }) if p == partition => {
                     json!({ "type": "hide", "offset": offset })
                 }
-                Ok(Update::Ban { user, ip: banned_ip, .. })
-                    if user == join.user || banned_ip == Some(ip) =>
-                {
+                Ok(Update::Ban { user, .. }) if user == join.user => {
                     let _ = send(&mut ws, banned()).await;
                     break;
                 }
-                Ok(Update::Ban { user, room, .. }) if room == join.room => {
+                Ok(Update::Ban { user, room }) if room == join.room => {
                     json!({ "type": "notice", "text": format!("{user} was banned by the moderator") })
                 }
                 // Another partition's or room's update, or this tab fell
@@ -402,25 +382,13 @@ async fn find_partition(admin: &Admin, topic: &str, room: &str) -> Result<i32, S
 }
 
 /// Queues `record`; a failure, now or when the broker answers, becomes a
-/// notice. On success the message's offset is remembered with the sender's
-/// `ip`, for bans; the message itself shows once the reader reads it back.
-async fn produce(
-    gateway: &Arc<Gateway>,
-    record: Record,
-    ip: IpAddr,
-    notices: mpsc::Sender<String>,
-) {
-    match gateway.producer.send(record).await {
+/// notice. Success needs none: the message shows once the reader reads it back.
+async fn produce(producer: &Producer, record: Record, notices: mpsc::Sender<String>) {
+    match producer.send(record).await {
         Ok(delivery) => {
-            let gateway = Arc::clone(gateway);
             tokio::spawn(async move {
-                match delivery.await {
-                    Ok(stored) => gateway
-                        .moderation
-                        .remember(stored.partition, stored.offset, ip),
-                    Err(e) => {
-                        let _ = notices.send(format!("not sent: {e}")).await;
-                    }
+                if let Err(e) = delivery.await {
+                    let _ = notices.send(format!("not sent: {e}")).await;
                 }
             });
         }

@@ -1,21 +1,17 @@
 //! The gateway's view of the moderation topic: which chat messages are hidden
-//! and who is banned. Built by replaying the topic from its first offset, so a
-//! restarted gateway (or a tab that joins later) sees the same moderated chat.
+//! and which names are banned. Built by replaying the topic from its first
+//! offset, so a restarted gateway (or a tab that joins later) sees the same
+//! moderated chat.
 //!
-//! The moderator only knows user names; the gateway also remembers which IP
-//! address sent each message it produced, so a ban event naming a message
-//! bans that address too (until the gateway restarts: addresses are never
-//! written to the log).
+//! Bans are by name only. With no login a banned user can pick another name;
+//! banning addresses too would also lock out everyone behind the same router
+//! (a campus or café network).
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::IpAddr;
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 use serde_json::Value;
 use tokio::sync::broadcast;
-
-/// Messages whose sender address is remembered; the oldest go first.
-const MAX_ORIGINS: usize = 100_000;
 
 /// A change every open tab may need to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,24 +23,19 @@ pub enum Update {
         /// Its offset.
         offset: i64,
     },
-    /// `user` is banned, and `ip` too if the gateway knew it.
+    /// `user` is banned.
     Ban {
         /// The banned name.
         user: String,
         /// The room of the message that got them banned.
         room: String,
-        /// The sender's address, if this gateway produced that message.
-        ip: Option<IpAddr>,
     },
 }
 
 #[derive(Debug, Default)]
 struct State {
     hidden: HashSet<(i32, i64)>,
-    banned_users: HashSet<String>,
-    banned_ips: HashSet<IpAddr>,
-    origin_order: VecDeque<(i32, i64)>,
-    origins: HashMap<(i32, i64), IpAddr>,
+    banned: HashSet<String>,
 }
 
 /// Hidden messages and bans, shared by every connection.
@@ -82,23 +73,9 @@ impl Moderation {
         self.state().hidden.contains(&(partition, offset))
     }
 
-    /// True if `user` or `ip` is banned.
-    pub fn is_banned(&self, user: &str, ip: IpAddr) -> bool {
-        let state = self.state();
-        state.banned_users.contains(user) || state.banned_ips.contains(&ip)
-    }
-
-    /// Remembers that `ip` sent the chat message at `partition`/`offset`.
-    pub fn remember(&self, partition: i32, offset: i64, ip: IpAddr) {
-        let mut state = self.state();
-        if state.origins.insert((partition, offset), ip).is_none() {
-            state.origin_order.push_back((partition, offset));
-        }
-        while state.origin_order.len() > MAX_ORIGINS {
-            if let Some(old) = state.origin_order.pop_front() {
-                state.origins.remove(&old);
-            }
-        }
+    /// True if `user` is banned.
+    pub fn is_banned(&self, user: &str) -> bool {
+        self.state().banned.contains(user)
     }
 
     /// Applies one moderation event (a JSON value written by `mk-moderator`)
@@ -109,24 +86,22 @@ impl Moderation {
         if v["topic"].as_str()? != self.chat_topic {
             return None;
         }
-        let partition = i32::try_from(v["partition"].as_i64()?).ok()?;
-        let offset = v["offset"].as_i64()?;
         let update = {
             let mut state = self.state();
             match v["action"].as_str()? {
-                "hide" => state
-                    .hidden
-                    .insert((partition, offset))
-                    .then_some(Update::Hide { partition, offset }),
+                "hide" => {
+                    let partition = i32::try_from(v["partition"].as_i64()?).ok()?;
+                    let offset = v["offset"].as_i64()?;
+                    state
+                        .hidden
+                        .insert((partition, offset))
+                        .then_some(Update::Hide { partition, offset })
+                }
                 "ban" => {
                     let user = v["user"].as_str()?.to_owned();
-                    let ip = state.origins.get(&(partition, offset)).copied();
-                    let new_ip = ip.is_some_and(|ip| state.banned_ips.insert(ip));
-                    let new_user = state.banned_users.insert(user.clone());
-                    (new_user || new_ip).then(|| Update::Ban {
+                    state.banned.insert(user.clone()).then(|| Update::Ban {
                         user,
                         room: v["room"].as_str().unwrap_or_default().to_owned(),
-                        ip,
                     })
                 }
                 _ => None,
@@ -141,10 +116,6 @@ impl Moderation {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn ip(s: &str) -> IpAddr {
-        s.parse().unwrap()
-    }
 
     #[test]
     fn hide_marks_one_message_once() {
@@ -164,23 +135,21 @@ mod tests {
     }
 
     #[test]
-    fn ban_takes_the_name_and_the_remembered_address() {
+    fn ban_is_by_name_only() {
         let m = Moderation::new("chat");
-        m.remember(2, 9, ip("203.0.113.7"));
-        let update = m.apply(
-            br#"{"action":"ban","topic":"chat","partition":2,"offset":9,"room":"r","user":"bob"}"#,
-        );
+        let event =
+            br#"{"action":"ban","topic":"chat","partition":2,"offset":9,"room":"r","user":"bob"}"#;
         assert_eq!(
-            update,
+            m.apply(event),
             Some(Update::Ban {
                 user: "bob".into(),
-                room: "r".into(),
-                ip: Some(ip("203.0.113.7"))
+                room: "r".into()
             })
         );
-        assert!(m.is_banned("bob", ip("198.51.100.1")), "by name");
-        assert!(m.is_banned("bobby", ip("203.0.113.7")), "by address");
-        assert!(!m.is_banned("amy", ip("198.51.100.1")));
+        assert!(m.is_banned("bob"));
+        assert!(!m.is_banned("bobby"));
+        assert!(!m.is_banned("amy"));
+        assert_eq!(m.apply(event), None, "banning twice changes nothing");
     }
 
     #[test]
@@ -196,19 +165,5 @@ mod tests {
             None
         );
         assert!(!m.is_hidden(0, 1));
-    }
-
-    #[test]
-    fn remembers_a_bounded_number_of_senders() {
-        let m = Moderation::new("chat");
-        for offset in 0..(MAX_ORIGINS as i64 + 5) {
-            m.remember(0, offset, ip("192.0.2.1"));
-        }
-        let state = m.state();
-        assert_eq!(state.origins.len(), MAX_ORIGINS);
-        assert!(
-            !state.origins.contains_key(&(0, 0)),
-            "the oldest went first"
-        );
     }
 }

@@ -125,8 +125,8 @@ pub fn hide_event(
     .to_string()
 }
 
-/// The event that bans `user`, naming the message that took them over the
-/// limit (the gateway maps it to the sender's IP address).
+/// The event that bans the name `user`, naming the message that took them
+/// over the limit.
 pub fn ban_event(topic: &str, partition: i32, offset: i64, room: &str, user: &str) -> String {
     json!({
         "action": "ban", "topic": topic, "partition": partition, "offset": offset,
