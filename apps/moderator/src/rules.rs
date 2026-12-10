@@ -5,9 +5,23 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::json;
 
-/// Words removed when no `MOD_WORDS` is set. `badword` is there so the
-/// feature can be shown without swearing.
-pub const DEFAULT_WORDS: &str = "badword,fuck,shit,bitch,asshole,bastard,cunt,dick,slut,whore";
+/// Words removed when no `MOD_WORDS` is set: profanity with its common forms,
+/// and racial slurs. Matching is whole-word, so each form is listed. `badword`
+/// is there so the feature can be shown without swearing.
+pub const DEFAULT_WORDS: &str = concat!(
+    "badword,",
+    "fuck,fucks,fucked,fucker,fuckers,fucking,fuckin,motherfucker,motherfuckers,",
+    "shit,shits,shitty,shitting,bullshit,",
+    "bitch,bitches,bitching,",
+    "asshole,assholes,",
+    "bastard,bastards,",
+    "cunt,cunts,",
+    "dick,dicks,dickhead,dickheads,",
+    "slut,sluts,",
+    "whore,whores,",
+    "nigga,niggas,nigger,niggers,",
+    "chink,chinks",
+);
 
 /// Bad messages before a ban, when no `MOD_STRIKES` is set.
 pub const DEFAULT_STRIKES: u32 = 3;
@@ -138,6 +152,23 @@ pub fn ban_event(topic: &str, partition: i32, offset: i64, room: &str, user: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_list_has_forms_and_slurs() {
+        let rules = Rules::new(DEFAULT_WORDS, DEFAULT_STRIKES);
+        for bad in [
+            "what the fucking hell",
+            "so shitty",
+            "N1GGA",
+            "you chink",
+            "BullShit!",
+        ] {
+            assert!(rules.bad_word(bad).is_some(), "{bad:?}");
+        }
+        for fine in ["Dickens wrote this", "my country", "hello", "Scunthorpe"] {
+            assert_eq!(rules.bad_word(fine), None, "{fine:?}");
+        }
+    }
 
     #[test]
     fn finds_listed_words_whole_and_disguised() {
