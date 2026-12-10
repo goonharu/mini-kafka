@@ -100,7 +100,7 @@ when you are done.
 | `mk offsets <topic>` | Earliest and latest offset and message count per partition |
 | `mk consume <topic>` | Print messages as they arrive (`--from-beginning`, `--partition`, `-n`) |
 
-All commands take `--bootstrap host:port,…` or `MK_BOOTSTRAP`. Run `mk <command> --help` for every option.
+All commands take `-b`/`--bootstrap host:port,…` or `MK_BOOTSTRAP` (default `localhost:9092`). Run `mk <command> --help` for every option.
 
 ## Repository layout
 
@@ -116,7 +116,7 @@ All commands take `--bootstrap host:port,…` or `MK_BOOTSTRAP`. Run `mk <comman
 | `apps/gateway` | `mk-gateway` | Browser chat: serves `web/index.html` and a WebSocket per tab, applies moderation |
 | `apps/moderator` | `mk-moderator` | Consumer group that writes hide and ban events to the `moderation` topic |
 | `web/` | — | The chat page |
-| `apps/archiver` | — | Cut for time: empty placeholder |
+| `apps/archiver` | `mk-archiver` | Cut for time: a placeholder binary that does nothing yet |
 | `deploy/` | — | Dockerfile, Compose file and demo runbook; `deploy/public/` for the browser chat |
 | `docs/` | — | Design decisions, contracts, plan, contributing guide |
 
