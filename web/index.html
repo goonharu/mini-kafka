@@ -93,6 +93,7 @@ const $ = (id) => document.getElementById(id);
 const log = $("log");
 let ws = null;
 let me = null;
+let lastOffset = -1;
 
 function line(cls, parts) {
   const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
@@ -139,16 +140,29 @@ $("join-form").addEventListener("submit", (e) => {
   localStorage.setItem("mk-user", user);
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const url = `${proto}://${location.host}/ws?user=${encodeURIComponent(user)}&room=${encodeURIComponent(room)}`;
+  // One connection per tab: a second Join (a double click, or Enter while the
+  // first is still opening) closes the earlier one instead of adding another.
+  if (ws) {
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    ws.close();
+  }
   log.replaceChildren();
+  lastOffset = -1;
   me = user;
-  ws = new WebSocket(url);
-  ws.onopen = () => showChat(true);
-  ws.onmessage = (ev) => {
+  const sock = new WebSocket(url);
+  ws = sock;
+  sock.onopen = () => { if (sock === ws) showChat(true); };
+  sock.onmessage = (ev) => {
+    if (sock !== ws) return;
     const m = JSON.parse(ev.data);
     if (m.type === "joined") {
       $("where").textContent = `#${m.room} · ${m.topic}/${m.partition} · ${m.user}`;
       notice(`joined #${m.room}: reading ${m.topic}/${m.partition} (last ${m.history} messages, then live)`);
     } else if (m.type === "message") {
+      // A room's partition only grows, so an offset not above the last one
+      // shown is a repeat (e.g. the reader fetched it again after a retry).
+      if (m.offset <= lastOffset) return;
+      lastOffset = m.offset;
       const mine = m.user === me;
       const div = line(mine ? "msg mine" : "msg", [
         [String(m.offset), "off"],
@@ -170,7 +184,8 @@ $("join-form").addEventListener("submit", (e) => {
       notice(m.text, true);
     }
   };
-  ws.onclose = () => {
+  sock.onclose = () => {
+    if (sock !== ws) return;
     $("where").textContent = "not connected";
     if ($("chat").style.display !== "none") notice("disconnected", true);
     $("send").disabled = true;
