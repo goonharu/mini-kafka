@@ -209,7 +209,18 @@ only if etcd keeps its placements too (in Compose: volumes for each broker's `/d
 **At-least-once (P3).** A complete message that was written but not yet fsynced when the
 process died passes every check and **survives reopen, although it was never acked**. A
 producer that retries the unacked request then stores it a second time: a duplicate,
-which at-least-once allows. Acked messages are never lost or renumbered (D8).
+which at-least-once allows. After a crash, acked messages are never lost or renumbered
+(D8); media corruption is not covered (see the known limits).
+
+**Known limits.**
+1. Rule "a+" can't tell a torn write from a whole message whose `size` field was
+   corrupted on disk so that it runs past EOF. Such a message, and any acked messages
+   after it (at most ~1 MiB from the end), are cut, and their offsets are reused. This
+   only happens with media corruption, never with a crash.
+2. After an OS crash, a complete message whose pages were only partly written to disk (bad
+   CRC, non-zero bytes after it) fails the partition, as it should. The manual fix: stop
+   the broker, and either truncate the active `.log` at the logged position (losing the
+   messages after it) or move the partition directory away. Then restart.
 
 - *Rejected: a clean-shutdown marker* (Kafka): skips the scan after a clean stop but adds
   states; with 64 MiB segments the scan is short. *Rejected: truncate at any bad message:*
