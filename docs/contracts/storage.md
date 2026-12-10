@@ -1,283 +1,330 @@
-# Contract: Storage API (proposal)
+# Contract: Storage API
 
-Status: **draft for M0**, not decided · Owner: Track 1 (Goon) · Decided by: whole group (T1).
-Once agreed, each choice below becomes a D# in `docs/DECISIONS.md` and is implemented in
-`crates/storage` (`mk-storage`). Builds on `docs/contracts/protocol.md`.
+Status: **decided (2026-12-10)** · Owner: Track 1 (Goon) · Decided by: whole group (T1).
+Implements `docs/DECISIONS.md` D3 (§3), D4 (§4, §5), D5 (§7), D6 (§4), D8 (§6), D9 (§2)
+and the log reopen of PLAN §5 stretch 2 (§9). Built in `crates/storage` (`mk-storage`):
+#9, #10, #11, #19, #21. Where this file and DECISIONS.md differ, DECISIONS.md wins.
+Builds on `docs/contracts/protocol.md`.
 
-Every section gives the **proposed** choice and one **alternative**, with the idea behind it.
+Every section gives the **chosen** design and the **rejected** alternative, with the idea
+behind each. Items cut for the deadline (W6) are marked **cut**.
 
 ---
 
 ## 1. Scope
 
 `mk-storage` is the broker's local, on-disk commit log, one log per topic-partition.
-It has no networking, no etcd and no knowledge of leaders, so it can be tested on its own (W2).
+It has no networking, no etcd and no knowledge of placement, so it is tested on its own (W2).
 
 | Provides | Does not provide |
 |---|---|
-| append a produced message set, assign offsets, check CRCs | sockets, framing, request decoding (broker / `mk-protocol`) |
-| read a byte range by offset, ready for `sendfile` | long-poll waiting (the broker, using §10's notifier) |
-| earliest / latest offset (ListOffsets) | which partitions this broker leads (etcd, Track 2) |
-| time-based retention, crash recovery | consumer groups and committed offsets (Track 2) |
+| append a produced message set: check, stamp offsets, write, fsync (D4, D8) | sockets, framing, request decoding (broker / `mk-protocol`) |
+| read a byte range by offset, ready to send (D5) | long-poll waiting (the broker, on §10's notifier) |
+| log start / high watermark (ListOffsets) | which partitions this broker serves (the broker, from etcd, §9) |
+| reopen every log after a restart (§9) | consumer groups and committed offsets (Track 2) |
+| | retention, time-based roll (**cut**, W6) |
 
-## 2. On-disk layout
+## 2. On-disk layout (D9)
 
 ```
-<data_dir>/<topic>-<partition>/00000000000000000000.log    message bytes
-                               00000000000000000000.index  sparse offset index
-                               00000000000000004096.log    next segment ...
+<data_dir>/broker.id                                        the broker's id (broker, not storage)
+<data_dir>/<topic>-<partition>/00000000000000000000.log     message bytes
+                               00000000000000000000.index   sparse offset index
+                               00000000000000004096.log     next segment ...
 ```
 
 - One directory per topic-partition, split on the **last** `-` (topic names may contain
-  `-`, partitions cannot). A segment is named by its **base offset** (its first
-  offset), zero-padded to 20 digits so `ls` order is offset order (Kafka's layout).
-- Each broker has its own `data_dir` (several brokers can run on one machine under Compose).
-- *Alt:* nested `<topic>/<partition>/`: no name parsing, but two directory levels to scan
-  and clean up.
+  `-`, partitions cannot). A segment is named by its **base offset**, zero-padded to 20
+  digits so `ls` order is offset order (Kafka's layout).
+- Topic names are checked by `validate_topic_name`: lowercase `[a-z0-9._-]`, 1 to 200
+  characters (`MAX_TOPIC_NAME_LEN`), not `.` or `..` (D9), so `Chat`/`chat` cannot collide
+  on a case-insensitive macOS disk. Partitions are 0 or more.
+- Each broker has its own `data_dir` (several brokers can run on one machine).
+- *Rejected:* nested `<topic>/<partition>/`: no name parsing, but two directory levels to
+  scan and clean up.
 
-## 3. Offset model (protocol open question 1)
+## 3. Offset model (D3)
 
-**Proposed: logical offsets.** An offset is the message's sequence number in its
-partition: 0, 1, 2, ... with no gaps. Finding the bytes needs an index (§5).
+**Chosen: logical offsets.** An offset is the message's sequence number in its
+partition: 0, 1, 2, … with no gaps. Finding the bytes needs an index (§5).
 
-- Fetch `offset` = first message wanted. `base_offset` = first offset of a Produce.
-- `high_watermark` = offset of the next message to be written = message count since
-  offset 0. ListOffsets latest = `high_watermark`; earliest = base offset of the oldest
-  segment still on disk (it moves up when retention deletes segments).
-- A consumer's **committed offset = the next offset to read** (Kafka convention), so it
-  resumes with Fetch(committed) and lag = `high_watermark - committed` in **messages**.
-  The stats service can report this directly. (Assumed for Track 2's consumer section.)
-- The protocol §6 partial-tail rule ("next fetch from last whole message's offset + 1")
-  works as written. Arthur's `assign_offsets(set, base)` already numbers messages this way.
+- Fetch `offset` = first message wanted. Produce `base_offset` = first offset it got.
+- `high_watermark` = offset of the next message to be written. ListOffsets `-1` =
+  `high_watermark`; `-2` = log start offset (the oldest segment's base offset; always 0
+  while retention is cut).
+- A committed offset is the **next offset to read**, so lag = `high_watermark -
+  committed` in **messages** (what `apps/stats` prints).
 
-*Alt: byte offsets (Kafka paper, 2011).* An offset is the message's byte position in the
-partition's whole log; the next message's offset is `offset + 12 + size`.
-- No index: the broker finds the segment by binary search on segment base offsets and
-  seeks to `offset - base`. Simpler storage, cheaper fetches.
-- `high_watermark` = total bytes ever written; ListOffsets earliest/latest are byte positions.
-- The message's `offset` field becomes redundant, and offsets jump by message size, so
-  the client must compute `offset + 12 + size` instead of `+ 1`.
-- Committed offsets and lag are in **bytes**; "how many messages behind" cannot be
-  computed without reading the log.
-- A wrong offset (not a message boundary) is hard to detect, and reading from it returns
-  garbage, which shows up as a CRC error at the client instead of error 1.
+*Rejected: byte offsets (Kafka paper, 2011).* No index needed, but offsets jump by message
+size, lag cannot be counted in messages, and a wrong offset (not on a message boundary)
+reads garbage that shows up as a CRC error instead of error 1.
 
-## 4. Stored format (protocol open question 2)
+## 4. Stored format and offset stamping (D4, D6)
 
-**Proposed: stored format = wire format.** A `.log` file is exactly the message sets
-the broker received, with real offsets written in, concatenated. There is no file
-header, no per-batch header and no padding. Any byte range that starts on a message
-boundary is a valid protocol `message_set`, so Fetch can `sendfile` it unchanged.
+**Chosen: stored format = wire format.** A `.log` file is exactly the message sets the
+broker received, with real offsets written in, concatenated: no file header, no batch
+header, no padding. Any byte range that starts on a message boundary is a valid
+protocol `message_set`, so Fetch can send it unchanged (sendfile-ready, §7).
 
-Produce path, all inside `Log::append` under the partition's writer lock (§10):
+`Log::append`, all under the partition's writer lock (§10):
 
-1. Reject the set if any message is larger than `max_message_bytes` (error 10).
-2. Call `mk_protocol::assign_offsets(set, next_offset)`. It checks every message's
-   `size`, `magic` and CRC **before** writing any offset, so a bad set changes nothing
-   (error 2). Then it writes `next_offset, next_offset+1, ...` into the `offset` fields.
-   Offsets sit outside the CRC, so CRCs stay valid.
-3. Write the bytes to the active segment, update the index, advance `high_watermark`.
+1. `mk_protocol::assign_offsets(set, next_offset)` checks every message (`size`, complete
+   body, CRC32, magic = 1, attributes) **before** stamping any offset, so a bad set
+   changes nothing (`CorruptMessage`, error 2). It then writes `next_offset, +1, …` into
+   the `offset` fields (outside the CRC, so CRCs stay valid) and **returns each message's
+   byte range** in the set. Storage indexes from those ranges: one parse per set.
+2. Any message (its range, i.e. 12-byte header included) over `max_message_bytes`
+   (1 MiB, D6) rejects the set (`MessageTooLarge`, error 10). Nothing is appended.
+3. Roll if needed (§6), write, update the index, fsync, publish (§6).
 
-- Storage assigns offsets because only the writer knows `next_offset`; doing it under the
-  same lock as the write keeps offsets dense even with several producers per partition.
-- CRCs are checked **once on produce** and again **on recovery** (§8), never on fetch
-  (sendfile never touches the bytes). Consumers check them again end to end.
-- `timestamp` is stored as the producer set it (CreateTime, client.md §9).
-- *Alt:* the broker calls `assign_offsets` itself, then `append`: storage would not depend
-  on `mk-protocol`, but the broker would need its own lock around "read `next_offset`,
-  stamp, append", which is the same lock in a worse place. *Alt 2:* storage has its own
-  stored format (e.g. with a batch header): Fetch must re-encode, so no sendfile.
+- An empty set appends nothing and returns `count = 0`, `base_offset = high_watermark`.
+- CRCs are checked **on produce** and **on reopen** (§9), never on fetch; consumers check
+  them again end to end.
+- `timestamp` is stored as the producer set it (CreateTime, D2).
+- *Rejected:* the broker calling `assign_offsets` itself before `append`: storage would not
+  depend on `mk-protocol`, but the broker would need its own lock around "read
+  `next_offset`, stamp, append", the same lock in a worse place. *Rejected 2:* a storage
+  format of our own (e.g. with batch headers): Fetch would have to re-encode.
 
-## 5. Index
+## 5. Index (D4)
 
-**Proposed: sparse per-segment index + in-memory segment map.**
+**Chosen: a sparse per-segment index plus an in-memory segment map.**
 
-- In memory: `BTreeMap<base_offset, Segment>`. Find the segment = largest base ≤ offset.
-- Per segment `.index`: 8-byte entries `relative_offset:u32  position:u32`, one entry
-  each time `index_interval_bytes` (4 KiB) of log has been written since the last entry.
-  Kept in memory as a sorted `Vec`, appended to the file as it grows.
-- Lookup: binary-search the entries for the largest offset ≤ target, seek there, then
-  read 12-byte `offset,size` headers forward until the target offset. At most ~4 KiB is
-  scanned per fetch. `u32` positions cap a segment at 4 GiB (`segment_bytes` ≤ 2 GiB).
-- *Alt: segment map only (the paper's design).* Without an index, a logical offset can
-  only be found by scanning the segment from its start: up to `segment_bytes` per fetch.
-  This works only with byte offsets (§3 alt). *Alt 2: dense index* (one entry per
-  message): no scan, but 8 bytes for every message.
+- In memory: the sealed segments in a `BTreeMap<base_offset, _>` plus the active one. The
+  segment for an offset = the largest base offset ≤ it.
+- Per segment `.index`: 8-byte entries `relative_offset:u32 position:u32` (big-endian), one
+  each time `index_interval_bytes` (4 KiB) of log has been written since the last entry,
+  taken from the byte ranges of §4. The active segment's entries live in a buffer
+  pre-allocated for the whole segment (`segment_bytes / index_interval_bytes + 1` slots),
+  so readers search it without a lock (§10).
+- Lookup: binary-search for the largest entry ≤ target, then read 12-byte `offset,size`
+  headers forward to the target: at most ~4 KiB is scanned per fetch. `u32` positions are
+  why `segment_bytes` is at most 2 GiB.
+- The index is **not fsynced per append** (it can be rebuilt from the `.log`); it is
+  fsynced when its segment is sealed at a roll (§6).
+- *Rejected: segment map only (the paper).* Finding a logical offset would mean scanning
+  from the segment start, up to `segment_bytes` per fetch. *Rejected 2: dense index* (one
+  entry per message): no scan, but 8 bytes for every message.
 
-## 6. Append path and durability
+## 6. Append path and durability (D8)
 
-- `append` writes with plain `write()` into the OS page cache, then updates
-  `high_watermark`. **A message is visible to Fetch as soon as `append` returns**, and the
-  broker acks the Produce at that moment.
-- **Flush policy:** `fsync` every `flush_interval` (1 s), when a segment is rolled, and on
-  clean shutdown. A broker *process* crash loses nothing (the page cache survives); a
-  machine crash or power loss can lose up to ~1 s of acked messages.
-- **Segment roll:** start a new segment when the next set would push the active one past
-  `segment_bytes` (64 MiB), or when it is older than `segment_ms` (24 h). The time-based
-  roll lets retention delete data from quiet topics. One set is never split across segments.
-- *Alt A: fsync before ack:* no acked message is ever lost, but every Produce waits
-  for the disk (≈1–10 ms; batching amortises it).
-  *Alt B: expose after flush (Kafka paper):* consumers only see flushed data, so they
-  never read a message that a crash might take back; costs up to `flush_interval` of
-  extra end-to-end latency in the chat.
+**Chosen: fsync before ack.** `Log::append` writes the set into the active segment, fsyncs
+it (`sync_data`), and only then publishes the new `high_watermark` and notifies waiters.
+The broker runs `append` on the blocking pool and answers the Produce only after it
+returns. So "visible" and "acked" both mean "on disk", and offsets never go backwards
+after a crash. Cost: one fsync per Produce request (the producer batches).
 
-## 7. Read path
+- **New files and directories:** after creating a segment and its index (at log creation
+  and at every roll) the partition directory is fsynced; at log creation also `data_dir`,
+  which holds the new partition directory's entry.
+- **Segment roll:** a new segment starts at `next_offset` when the next set would push the
+  active one past `segment_bytes` (64 MiB). The sealed segment **and its index** are
+  fsynced first, so every segment but the last can be trusted at reopen (§9). One set is
+  never split across segments. Time-based roll (`segment_ms`) is **cut** (W6).
+- **Any error rolls the append back** (segment truncated, index entries dropped); nothing
+  is published. A roll that completed before the error stays; it changes no offsets.
+- **A failed fsync fails that partition's log** (owner decision 2026-12-08). After one,
+  the OS may have dropped the dirty pages while reporting later fsyncs as fine, so nothing
+  more can be acked honestly. The append is rolled back, an error is logged with topic and
+  partition, and every later append returns `Io` (broker: -1) until the broker restarts;
+  reads keep working, since everything they can see was fsynced before it was published.
+  Other partitions are not affected.
+- *Rejected: fsync on a 1 s timer* (this draft's original proposal): a machine crash
+  truncates the log, offsets are reused and a consumer can silently skip messages.
+  *Rejected: expose only after flush* (the paper): still loses acked messages, and adds up
+  to 1 s of chat latency.
 
-`read(offset, max_bytes)` finds the position via §5 and returns a **`ReadSlice`**: an
-open segment file handle, a start position and a length. It does not copy data.
+## 7. Read path (D5)
+
+`Log::read(offset, max_bytes)` finds the position via §5 and returns a **`ReadSlice`**: the
+segment's file handle, a start position and a length. It copies nothing itself.
 
 - `len = min(max_bytes, visible end of that segment - position)`. A read **never crosses
-  a segment boundary**; at a segment end it returns less and the client's next fetch
-  starts in the next segment (Kafka does the same).
-- The cut at `max_bytes` can fall inside a message: the **partial tail** goes out as-is,
-  per protocol §6. Only bytes below `high_watermark` are ever returned, so a reader never
-  sees a half-appended set. The read takes `high_watermark` and the active segment's
-  visible end position from **one snapshot** (§10), never as two separate loads.
-- `offset == high_watermark` → empty slice (the broker then long-polls).
-  `offset < log_start_offset` or `> high_watermark` → `OffsetOutOfRange` (error 1).
-- **Protocol open question 6, proposed (b), "at least one whole message" (KIP-74):** if
-  the first message alone is bigger than `max_bytes`, storage extends `len` to cover it.
-  Storage has already read that message's `size` while scanning (§5), so this costs nothing.
-  The response may then exceed `max_bytes`, but never `max_message_bytes` + headers.
-  *Alt (a):* return the cut; the client sees zero whole messages and retries bigger.
-- Before sendfile (M2), `ReadSlice::read_bytes()` copies the range into `Bytes` with `pread`.
-- **sendfile is not portable.** Phase 2 (P5) runs on macOS laptops, where `sendfile` has
-  a different signature from Linux (macOS: `sendfile(file_fd, socket_fd, offset, &len,
-  hdtr, flags)`, length in/out; Linux: `sendfile(out_fd, in_fd, &offset, count)`). The
-  broker (M3) needs both under `cfg(target_os)` (e.g. via `nix`) or a `pread` + write copy
-  fallback, and Fetch must be tested on macOS as well as in the Linux containers.
-  `ReadSlice` stays the same on both.
+  a segment boundary**; the client's next fetch starts in the next segment.
+- The cut at `max_bytes` can fall inside a message: the **partial tail** goes out as-is and
+  the client drops it (D5).
+- **At least one whole message** (KIP-74, D5): if the first message alone is bigger than
+  `max_bytes`, `len` is extended to cover it (`LogConfig::min_one_message`, default on).
+  Storage has already read its `size` while scanning (§5), so this is free. The response
+  may then exceed `max_bytes`.
+- Only bytes below `high_watermark` are returned; `high_watermark`, the segment map and the
+  active segment's visible end come from **one snapshot** (§10).
+- `offset == high_watermark` → an empty slice (the broker then long-polls).
+  `offset < log start` or `> high_watermark` → `OffsetOutOfRange` (error 1).
+- The broker caps `max_bytes` at 16 MiB minus the Fetch response prefix, so an answer fits
+  one frame (D1), and closes the connection on a negative `max_bytes`.
+- `ReadSlice::read_bytes()` copies the range with `pread`; that is what the broker uses.
+  `sendfile` (Linux only) is stretch 3 and not built; `ReadSlice` already carries the file
+  and range it needs.
 
-## 8. Retention
+## 8. Retention (**cut**, W6)
 
-- The broker calls `apply_retention(now)` every `retention_check_interval` (5 min).
-  It deletes **whole segments, oldest first**, whose newest data is older than
-  `retention` (7 days). The active segment is never deleted (§6 rolls it after `segment_ms`).
-- Segment age = the `.log` file's **mtime** (last write).
-- Deletion removes the segment from the in-memory map first, then unlinks both files. A
-  fetch already holding its `Arc<File>` keeps reading safely (on Unix, an unlinked file
-  lives until its last handle closes).
-- A consumer whose committed offset is now below the earliest offset gets error 1 and
-  applies its reset policy (Track 2).
-- *Alt:* age = largest message `timestamp` in the segment (Kafka ≥ 0.10): survives file
-  copies, but trusts producer clocks (CreateTime). *Alt 2:* size-based
-  (`retention_bytes`): bounds disk use, but chat history then depends on traffic.
+Not built for the deadline. Nothing is ever deleted, so the log start offset stays 0. The
+draft's design, for later: delete whole sealed segments, oldest first, whose last write
+(`.log` mtime) is older than `retention` (7 days), checked every 5 minutes; the active
+segment is never deleted, and a time-based roll (`segment_ms`) lets quiet topics age out.
 
-## 9. Crash recovery
+## 9. Reopen after a restart (PLAN §5 stretch 2, #21)
 
-At startup `LogManager::open` scans `data_dir`; for each partition:
+`LogManager::open(data_dir, config)` reopens every `<topic>-<partition>` directory in
+`data_dir` (other entries are ignored). For each one, `Log::open`:
 
-1. List `*.log`, sort by base offset. Delete `.index` files with no `.log`.
-2. **Older segments** were fsynced at roll, so they are trusted. Their index is loaded;
-   it is rebuilt from the log if missing or not a multiple of 8 bytes.
-3. **The last segment** is scanned from its start: read `offset,size`, check
-   that `size` is in range, that the body is complete, that the CRC matches and that
-   `offset` = previous + 1. At the first failure, **truncate the file** there (torn tail)
-   and **rebuild its index** from the scan.
-4. `high_watermark` = last good offset + 1 (the base offset if the segment is empty).
-   An empty directory gets segment `0`.
+1. Lists `*.log` by base offset; deletes `.index` files without a `.log` (a crash during a
+   roll). A directory without segments (a crash during creation) starts fresh at offset 0.
+2. **Sealed segments** (all but the last) were fsynced with their index at roll (§6) and
+   are **trusted**: opened with their stored index, which must be well-formed (whole 8-byte
+   entries, strictly increasing, inside the segment, below the next segment's base).
+   They are not rescanned or rebuilt.
+3. **The active segment is scanned whole:** every message's `size` is in range, its body
+   complete, its CRC / magic / attributes pass `assign_offsets`, and its `offset` =
+   previous + 1. Its `.index` is **never trusted** (not fsynced per append) and is rebuilt
+   from the scan.
+4. **Torn tail, rule "a+"** (owner decision 2026-12-08). At the first message that fails a
+   check, the rest of the file is a torn tail, truncated and fsynced, **only if**:
+   - the message is **incomplete** (fewer than 12 header bytes left, or `12 + size` runs
+     past the end of the file): an interrupted write always ends like this; or
+   - **everything from there to the end is zero bytes**: an OS crash can leave an extended
+     region unwritten, and a real message is never all zeros (`size = 0` is invalid).
 
-- *Alt:* a clean-shutdown marker file (Kafka): skip the scan after a clean stop, and
-  rescan **all** segments after an unclean one. Faster restarts, stronger checks, more states.
+   Anything else (a complete message with a bad CRC, size or offset, not followed only by
+   zeros) is corruption of data that may have been acked: the open fails.
+5. The directory is fsynced; log start (first base offset), next offset and
+   `high_watermark` are restored from the scan.
+
+**Per-partition failure.** A partition whose log fails to reopen (a broken sealed segment,
+corruption before the active tail, a file that cannot be opened) is logged at error level
+and fails **alone**: `get` gives `None`, `get_or_create` gives `Io` (broker: -1, a warn per
+request) instead of creating a fresh log over it, and its files stay untouched. Every
+other partition loads. `open` fails as a whole only for an invalid config or an unusable
+`data_dir`.
+
+**Placement check (broker).** etcd may have been reset since the logs were written, and a
+topic created again with another placement. So the broker checks every partition found in
+`data_dir` at startup against etcd **once**, on its first request: placed on this broker →
+served and trusted from then on; elsewhere → 6; missing → 3; etcd down → -1 and checked
+again on the next request. The files are never touched. A restart therefore keeps its data
+only if etcd keeps its placements too (in Compose: volumes for each broker's `/data`
+**and** for etcd, or neither).
+
+**At-least-once (P3).** A complete message that was written but not yet fsynced when the
+process died passes every check and **survives reopen, although it was never acked**. A
+producer that retries the unacked request then stores it a second time: a duplicate,
+which at-least-once allows. After a crash, acked messages are never lost or renumbered
+(D8); media corruption is not covered (see the known limits).
+
+**Known limits.**
+1. Rule "a+" can't tell a torn write from a whole message whose `size` field was
+   corrupted on disk so that it runs past EOF. Such a message, and any acked messages
+   after it (at most ~1 MiB from the end), are cut, and their offsets are reused. This
+   only happens with media corruption, never with a crash.
+2. After an OS crash, a complete message whose pages were only partly written to disk (bad
+   CRC, non-zero bytes after it) fails the partition, as it should. The manual fix: stop
+   the broker, and either truncate the active `.log` at the logged position (losing the
+   messages after it) or move the partition directory away. Then restart.
+
+- *Rejected: a clean-shutdown marker* (Kafka): skips the scan after a clean stop but adds
+  states; with 64 MiB segments the scan is short. *Rejected: truncate at any bad message:*
+  could silently drop acked data after real corruption. *Rejected: rebuild every index:*
+  sealed segments were fsynced at roll, so their index is as durable as their data.
 
 ## 10. Concurrency
 
-- **One writer at a time per partition:** `append`, roll and retention take the
-  partition's `Mutex`. Different partitions never block each other.
-- **Published end snapshot:** `high_watermark`, the active segment and that segment's
-  visible end position are published **together** as one immutable
-  `Arc<LogEnd { high_watermark, active: Arc<Segment>, end_position }>`. The writer builds
-  a new `LogEnd` after each write or roll and swaps it in **under the writer lock**
-  (`RwLock<Arc<LogEnd>>` or `arc-swap`). A reader loads the `Arc` once, so it never sees
-  a new `high_watermark` with an old end position, or the reverse, and never sees a
-  half-finished roll.
-  *Alt:* two atomics, with the writer storing `end_position` before `high_watermark`
-  (`Release`) and readers loading `high_watermark` first (`Acquire`). This avoids an `Arc`
-  per append, but a reader can still load a newer position than its `high_watermark`,
-  and a roll changes three values at once, so the snapshot is simpler to reason about.
-- Readers do not take the writer lock for data: they load the snapshot and the segment
-  map (behind an `RwLock`, held only to clone an `Arc<Segment>`), then `pread` /
-  `sendfile` without any lock.
-- **New-data notifier:** `subscribe()` returns a `tokio::sync::watch::Receiver<i64>` that
-  changes on every `high_watermark` advance. The broker's long-poll Fetch awaits it
-  instead of polling. (`tokio::sync` works without a runtime, so storage stays testable.)
-- *Alt:* one writer task per partition fed by an `mpsc` channel (actor): no locks and
-  natural group commit (one fsync for several queued appends), but an extra task and
-  channel hop per append, and `append` becomes async.
+- **One writer at a time per partition:** `append` and roll hold the partition's writer
+  `Mutex` from stamping to publishing. Different partitions never block each other.
+- **Published end snapshot:** the high watermark, log start, sealed-segment map, active
+  segment, its visible end position and its index view are published **together** as one
+  immutable `Arc<LogEnd>` in a `RwLock`, swapped **under the writer lock** after each
+  append or roll. A reader clones the `Arc` once and works lock-free on it, so it never sees
+  a new `high_watermark` with an old end position, a half-finished roll, or an index entry
+  its snapshot does not cover.
+- **New-data notifier:** `Log::subscribe()` returns a `tokio::sync::watch::Receiver<i64>`
+  holding the high watermark, updated after each append that publishes messages, after the
+  snapshot is swapped. The broker's long-poll Fetch awaits it. It keeps only the latest
+  value (compare with your offset, never count wakeups); rolls, rejected and empty sets do
+  not change it. `tokio::sync` needs no runtime, so storage tests run on plain threads.
+- *Rejected: two atomics* (`end_position`, `high_watermark`): no `Arc` per append, but a
+  reader can pair a newer position with an older watermark, and a roll changes three values.
+  *Rejected: one writer task per partition (actor):* no locks and natural group commit,
+  but a channel hop per append and an async `append`.
 
-## 11. Rust API sketch
+## 11. Rust API
 
-**Proposed: a synchronous API** (`std::fs`). The broker calls it from `spawn_blocking`.
-File I/O in tokio goes through a blocking thread anyway, and a sync crate is simpler to test.
-*Alt:* async API on `tokio::fs`: no `spawn_blocking` in the broker, but each call hides
-one inside it and storage tests need a runtime.
+**Chosen: a synchronous API** on `std::fs` (Unix: positional I/O via `FileExt`). The broker
+calls `append` and `get_or_create` (they fsync) through `spawn_blocking`. *Rejected:* an
+async API on `tokio::fs`: each call would hide a blocking hop anyway, and tests would need
+a runtime.
 
 ```rust
-pub struct LogManager { /* data_dir, config, map (topic, partition) -> Arc<Log> */ }
+pub struct LogManager { /* data_dir, config, (topic, partition) -> Arc<Log>, failed set */ }
 impl LogManager {
-    pub fn open(config: LogConfig) -> Result<LogManager>;            // recovers every log (§9)
+    pub fn open(data_dir: &Path, config: LogConfig) -> Result<LogManager>; // reopens all (§9)
+    pub fn data_dir(&self) -> &Path;
+    pub fn config(&self) -> &LogConfig;
     pub fn get(&self, topic: &str, partition: i32) -> Option<Arc<Log>>;
     pub fn get_or_create(&self, topic: &str, partition: i32) -> Result<Arc<Log>>;
-    pub fn apply_retention(&self, now: SystemTime) -> Result<()>;  // §8
-    pub fn flush_all(&self) -> Result<()>;                           // timer + shutdown
 }
+pub fn validate_topic_name(topic: &str) -> Result<()>;               // D9, §2
+pub const MAX_TOPIC_NAME_LEN: usize = 200;
 
-impl Log {                                                           // Send + Sync, shared by Arc
-    pub fn append(&self, message_set: &mut [u8]) -> Result<AppendInfo>;
-    pub fn read(&self, offset: i64, max_bytes: u32) -> Result<ReadSlice>;
-    pub fn log_start_offset(&self) -> i64;                           // ListOffsets -2
-    pub fn high_watermark(&self) -> i64;                             // ListOffsets -1
-    pub fn subscribe(&self) -> watch::Receiver<i64>;
+impl Log {                                       // Send + Sync, shared by Arc
+    pub fn create(dir: &Path, config: LogConfig) -> Result<Log>;     // empty log at 0
+    pub fn append(&self, message_set: &mut [u8]) -> Result<AppendInfo>; // §4, §6
+    pub fn read(&self, offset: i64, max_bytes: u32) -> Result<ReadSlice>; // §7
+    pub fn log_start_offset(&self) -> i64;       // ListOffsets -2
+    pub fn high_watermark(&self) -> i64;         // ListOffsets -1
+    pub fn subscribe(&self) -> watch::Receiver<i64>; // §10
+    pub fn dir(&self) -> &Path;
+    pub fn config(&self) -> &LogConfig;
 }
 
 pub struct AppendInfo { pub base_offset: i64, pub last_offset: i64, pub count: usize }
 
 pub struct ReadSlice {
-    pub file: Arc<File>,      // the segment; raw fd for sendfile(fd, position, len)
+    pub file: Arc<File>,      // the segment
     pub position: u64,
     pub len: u32,             // 0 = nothing new
     pub high_watermark: i64,  // for the Fetch response
 }
 impl ReadSlice { pub fn read_bytes(&self) -> io::Result<Bytes>; }
 
-pub enum StorageError {       // -> protocol error code
-    OffsetOutOfRange { requested: i64, start: i64, end: i64 },   // 1
-    CorruptMessage(mk_protocol::DecodeError),                       // 2
-    MessageTooLarge { size: usize, max: usize },                    // 10
-    InvalidName(String),      // topic not usable as a directory name // -1
-    Io(io::Error),                                                  // -1
+pub enum StorageError {       // error_code() -> protocol error code
+    OffsetOutOfRange { requested: i64, start: i64, end: i64 }, //  1
+    CorruptMessage(mk_protocol::DecodeError),                   //  2
+    MessageTooLarge { size: u64, max: u64 },                    // 10
+    InvalidConfig(String),                                      // -1
+    InvalidName(String),                                        // -1
+    RecoveryNotSupported(String),  // Log::create on a dir with segments // -1
+    Io(io::Error),            // incl. a failed log or partition (§6, §9) // -1
 }
 ```
 
-Unknown topic/partition (error 3) and not-leader (error 6) are decided by the broker from
-etcd before it calls storage.
+- `LogManager::open` takes `data_dir` as its own argument, not inside `LogConfig`, and no
+  offset stamper: `append` calls `assign_offsets` itself (D4; owner decisions 2026-12-06
+  and 2026-12-08). The draft's `apply_retention` and `flush_all` are gone (retention is
+  cut, and fsync before ack leaves nothing to flush).
+- Unknown topic/partition (3) and not-leader (6) are the broker's, from etcd, before it
+  calls storage (§9).
 
-## 12. Config
+## 12. Config (`LogConfig`, one per broker)
 
 | Field | Default | Meaning |
 |---|---|---|
-| `data_dir` | `./data` | root of this broker's logs |
-| `segment_bytes` | 64 MiB | roll the active segment past this size (max 2 GiB) |
-| `segment_ms` | 24 h | roll the active segment once it is this old |
-| `index_interval_bytes` | 4 KiB | log bytes between two index entries |
-| `flush_interval` | 1 s | `fsync` period for the active segment |
-| `retention` | 7 days | delete segments whose last write is older |
-| `retention_check_interval` | 5 min | how often the broker runs retention |
-| `max_message_bytes` | 1 MiB | largest single message (error 10) |
+| `segment_bytes` | 64 MiB | roll past this size; 1 B to 2 GiB |
+| `index_interval_bytes` | 4 KiB | log bytes between two index entries (at most 2^20 entries per segment) |
+| `max_message_bytes` | 1 MiB | largest message incl. its 12-byte header (D6, error 10) |
+| `min_one_message` | `true` | a read returns at least one whole message (KIP-74, D5) |
 
-## 13. Open questions
+`data_dir` is `LogManager::open`'s argument (the broker's `MK_DATA_DIR`). The broker uses
+the defaults. **Cut** (W6): `segment_ms`, `retention`, `retention_check_interval`;
+`flush_interval` is gone with D8.
 
-1. **Durability** (§6): fsync timer (proposed) vs fsync before ack vs expose only after flush.
-   Group call: it defines what "acked" means for at-least-once (P3).
-2. **`mk-storage` depends on `mk-protocol`** (§4) for `assign_offsets` and `DecodeError`.
-   Fine for Track 3? Dependency direction: protocol ← storage ← broker.
-3. **KIP-74** (§7): if adopted, protocol.md §6 must say a response may exceed `max_bytes`.
-4. **Leadership moves without replication.** If a partition's leader moves to another
-   broker, the data stays on the old broker's disk. Options: a) partitions are pinned
-   and unavailable while their broker is down; b) the new leader starts an empty log at
-   the old `high_watermark` (stored in etcd), so offsets never go backwards, but history
-   is lost; c) start at 0, and every committed offset becomes out of range.
-   Needs Track 2 (etcd keys). Storage would need `create_at(offset)` for (b).
-5. **One `max_message_bytes`** shared by broker, storage and producer (client.md open question 4).
-6. **Topic name charset** (for directory names): e.g. `[A-Za-z0-9._-]`, max 200 chars,
-   checked where topics are created (`etcd-keys.md`).
+## 13. Open questions from the draft, answered
+
+1. **Durability:** fsync before ack (D8, §6).
+2. **`mk-storage` depends on `mk-protocol`** for `assign_offsets` and `DecodeError`:
+   agreed (D4); direction protocol ← storage ← broker.
+3. **KIP-74:** adopted (D5); protocol.md §6 says a response may exceed `max_bytes`.
+4. **Leadership moves without replication:** partitions are pinned and report
+   `leader = -1` while their broker is down (D12); storage needs no `create_at(offset)`.
+5. **One `max_message_bytes`:** yes, 1 MiB including the 12-byte header (D6).
+6. **Topic name charset:** lowercase `[a-z0-9._-]`, 1 to 200 characters, not `.`/`..` (D9).
